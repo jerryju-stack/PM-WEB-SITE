@@ -36,7 +36,14 @@ async function main() {
     try{if(check.prepare('SELECT MAX(version) AS v FROM schema_migrations').get()?.v===1&&!options.has('paired-code'))throw Error('A snapshot requires --paired-code pointing to the stopped A code revision');}finally{check.close();}
     const raw=JSON.parse(readFileSync(options.has('policy')?resolve(required('policy')):defaultPolicyPath,'utf8'));
     const policy={...pendingTargets};
-    for(const key of Object.keys(pendingTargets) as (keyof typeof pendingTargets)[]){if(!(key in raw)||(raw[key]!==null&&(!Number.isSafeInteger(raw[key])||raw[key]<0)))throw Error('Invalid recovery policy');policy[key]=raw[key];}
+    for(const key of ['rpoMinutes','rtoMinutes','maxDowntimeMinutes'] as const){if(!(key in raw)||(raw[key]!==null&&(!Number.isSafeInteger(raw[key])||raw[key]<0)))throw Error('Invalid recovery policy');policy[key]=raw[key];}
+    if(Object.hasOwn(raw,'retentionCount')){
+      if(Object.hasOwn(raw,'retentionDays')||!Number.isSafeInteger(raw.retentionCount)||raw.retentionCount<1)throw Error('Invalid recovery policy');
+      delete policy.retentionDays;policy.retentionCount=raw.retentionCount;
+    }else{
+      if(!Object.hasOwn(raw,'retentionDays')||(raw.retentionDays!==null&&(!Number.isSafeInteger(raw.retentionDays)||raw.retentionDays<0)))throw Error('Invalid recovery policy');
+      policy.retentionDays=raw.retentionDays;
+    }
     return backupSnapshot(directory(),resolve(required('target')),pair,policy,code);
   }
   const data=directory();if(!existsSync(join(data,'project-station.sqlite')))throw Error('Database missing; maintenance never initializes a directory');

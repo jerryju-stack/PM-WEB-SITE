@@ -11,7 +11,7 @@ import {verifyFinanceEvidence} from './finance-integrity.ts';
 const dbName='project-station.sqlite';
 const tables=['schema_migrations','meta','settings','users','projects','articles','tasks','dependencies','attachments','audit_events','file_jobs','identities','permission_groups','project_members','project_access','timing_versions','timing_imports','timing_drafts','timing_edit_leases','timing_archives','timing_adoptions','timing_version_deletions','timing_history_index','projects_cards','articles_cards'];
 type Entry={path:string;size:number;sha256:string};
-export type RecoveryTargets={rpoMinutes:number|null;rtoMinutes:number|null;maxDowntimeMinutes:number|null;retentionDays:number|null};
+export type RecoveryTargets={rpoMinutes:number|null;rtoMinutes:number|null;maxDowntimeMinutes:number|null;retentionDays?:number|null;retentionCount?:number};
 export type Manifest={format:1;createdAt:string;codeVersion:string;producerCodeVersion:string;targets:RecoveryTargets;database:ReturnType<typeof inspectData>;files:Entry[]};
 export const pendingTargets:RecoveryTargets={rpoMinutes:null,rtoMinutes:null,maxDowntimeMinutes:null,retentionDays:null};
 function* walk(directory:string,prefix=''):Generator<Omit<Entry,'sha256'>> {

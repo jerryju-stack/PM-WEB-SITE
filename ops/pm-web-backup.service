@@ -1,6 +1,7 @@
 [Unit]
 Description=Project Station consistent stopped-writer backup
 After=network.target
+OnSuccess=pm-web-backup-retention.service
 
 [Service]
 Type=oneshot

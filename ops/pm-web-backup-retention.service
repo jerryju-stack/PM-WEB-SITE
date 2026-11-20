@@ -1,0 +1,11 @@
+[Unit]
+Description=Project Station retention of verified managed backups
+After=pm-web-backup.service
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Nice=10
+ExecStart=/bin/bash /WWW/pm-web-current/ops/backup.sh retention
+TimeoutStartSec=12min

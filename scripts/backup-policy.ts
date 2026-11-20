@@ -23,7 +23,7 @@ try {
   }else if(command==='retention') {
     const apply=options.get('apply')==='yes';
     if(apply&&options.get('delete-expired-confirmed')!=='yes')throw Error('Permanent deletion requires --delete-expired-confirmed yes');
-    result=retainBackups(resolve(required('data')),root(),policy,apply);
+    result=retainBackups(resolve(required('data')),root(),policy,apply,new Date(),options.get('keep-existing-latest'));
   }else throw Error('Commands: run status schedule retention');
   console.log(JSON.stringify({ok:!process.exitCode,result},null,2));
 }catch(error:any){console.error(JSON.stringify({ok:false,error:error.message}));process.exitCode=1;}

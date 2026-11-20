@@ -6,13 +6,18 @@ import { fileURLToPath } from 'node:url';
 import { backupSnapshot, verifySnapshot } from './snapshots.ts';
 import { digest } from './attachments.ts';
 import { dataLock } from './data-lock.ts';
-export type BackupPolicy={format:1;rpoMinutes:number;rtoMinutes:number;maxDowntimeMinutes:number;retentionDays:number;timezone:'Asia/Shanghai';windows:string[];rtoClock:'elapsed-24x7'};
+type RetentionRule={retentionCount:number;retentionDays?:never}|{retentionDays:number;retentionCount?:never};
+export type BackupPolicy={format:1;rpoMinutes:number;rtoMinutes:number;maxDowntimeMinutes:number;timezone:'Asia/Shanghai';windows:string[];rtoClock:'elapsed-24x7'} & RetentionRule;
 export const defaultPolicyPath=fileURLToPath(new URL('../config/backup-policy.json',import.meta.url));
 export function loadPolicy(path=defaultPolicyPath):BackupPolicy {
   const raw=JSON.parse(readFileSync(path,'utf8'));
-  for(const key of ['rpoMinutes','rtoMinutes','maxDowntimeMinutes','retentionDays'])if(!Number.isSafeInteger(raw[key])||raw[key]<=0)throw Error('Policy targets must be positive integers');
-  if(raw.format!==1||raw.timezone!=='Asia/Shanghai'||raw.rtoClock!=='elapsed-24x7'||!Array.isArray(raw.windows)||raw.windows.length!==2||new Set(raw.windows).size!==2||!raw.windows.every((value:unknown)=>typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)))throw Error('Invalid policy schedule');
-  return {format:1,rpoMinutes:raw.rpoMinutes,rtoMinutes:raw.rtoMinutes,maxDowntimeMinutes:raw.maxDowntimeMinutes,retentionDays:raw.retentionDays,timezone:raw.timezone,windows:[...raw.windows].sort(),rtoClock:raw.rtoClock};
+  for(const key of ['rpoMinutes','rtoMinutes','maxDowntimeMinutes'])if(!Number.isSafeInteger(raw[key])||raw[key]<=0)throw Error('Policy targets must be positive integers');
+  const hasCount=Object.hasOwn(raw,'retentionCount'),hasDays=Object.hasOwn(raw,'retentionDays');
+  const retention=hasCount?raw.retentionCount:raw.retentionDays;
+  if(hasCount===hasDays||!Number.isSafeInteger(retention)||retention<=0)throw Error('Policy must define one positive retention limit');
+  if(raw.format!==1||raw.timezone!=='Asia/Shanghai'||raw.rtoClock!=='elapsed-24x7'||!Array.isArray(raw.windows)||raw.windows.length<1||raw.windows.length>2||new Set(raw.windows).size!==raw.windows.length||!raw.windows.every((value:unknown)=>typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)))throw Error('Invalid policy schedule');
+  const rule:RetentionRule=hasCount?{retentionCount:retention}:{retentionDays:retention};
+  return {format:1,rpoMinutes:raw.rpoMinutes,rtoMinutes:raw.rtoMinutes,maxDowntimeMinutes:raw.maxDowntimeMinutes,...rule,timezone:raw.timezone,windows:[...raw.windows].sort(),rtoClock:raw.rtoClock};
 }
 export function scheduleAt(policy:BackupPolicy,now=new Date()) {
   if(!Number.isFinite(now.getTime()))throw Error('Invalid time');
@@ -23,14 +28,27 @@ export function scheduleAt(policy:BackupPolicy,now=new Date()) {
   return {latestWindowAt:new Date(latest).toISOString(),nextWindowAt:new Date(next).toISOString(),withinWindow:now.getTime()-latest<policy.maxDowntimeMinutes!*60000};
 }
 type Entry={name:string;createdAt:string;manifestSha256:string};
-type Catalog={format:1;dataset:string;entries:Entry[]};
+type Catalog={format:1;dataset:string;entries:Entry[];pendingDeletion?:string[]};
 type State={format:1;status:'running'|'ok'|'failed';pid:number;host:string;lastAttemptAt:string;lastSuccessAt?:string;lastSnapshot?:string;lastErrorCode?:string;elapsedMs?:number;backupBudgetMs:number;failures:number};
 const catalogName='catalog.json',stateName='state.json';
+const snapshotName=/^snapshot-\d{8}T\d{6}Z-[a-f0-9-]{36}$/;
+const newestFirst=(entries:Entry[])=>[...entries].reverse().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
 const atomicJSON=(path:string,value:unknown)=>{const temporary=path+'.tmp-'+randomUUID();writeFileSync(temporary,JSON.stringify(value,null,2)+'\n',{flag:'wx'});renameSync(temporary,path);};
 const readCatalog=(root:string):Catalog=>{
   const value=JSON.parse(readFileSync(join(root,catalogName),'utf8'));
-  if(value.format!==1||!Array.isArray(value.entries)||typeof value.dataset!=='string'||new Set(value.entries.map((entry:any)=>entry.name)).size!==value.entries.length)throw Error('Invalid backup catalog');
-  for(const entry of value.entries)if(!/^snapshot-\d{8}T\d{6}Z-[a-f0-9-]{36}$/.test(entry.name)||!Number.isFinite(Date.parse(entry.createdAt))||!/^[a-f0-9]{64}$/.test(entry.manifestSha256))throw Error('Invalid catalog entry');
+  if(value.format!==1||!Array.isArray(value.entries)||typeof value.dataset!=='string')throw Error('Invalid backup catalog');
+  const names=new Set<string>();
+  for(const entry of value.entries){
+    if(typeof entry.name!=='string'||!snapshotName.test(entry.name)||names.has(entry.name)||!Number.isFinite(Date.parse(entry.createdAt))||!/^[a-f0-9]{64}$/.test(entry.manifestSha256))throw Error('Invalid catalog entry');
+    names.add(entry.name);
+  }
+  if(Object.hasOwn(value,'pendingDeletion')){
+    if(!Array.isArray(value.pendingDeletion))throw Error('Invalid pending backup deletion list');
+    for(const name of value.pendingDeletion){
+      if(typeof name!=='string'||!snapshotName.test(name)||names.has(name))throw Error('Invalid pending backup deletion');
+      names.add(name);
+    }
+  }
   return value;
 };
 function guardedRoot(source:string,root:string) {
@@ -49,9 +67,14 @@ function openCatalog(source:string,root:string) {
   const catalog=readCatalog(checked.root);if(catalog.dataset!==checked.dataset)throw Error('Backup root belongs to another dataset');
   return {...checked,catalog};
 }
-function verifiedEntry(root:string,entry:Entry) {
-  const path=join(root,entry.name),info=lstatSync(path);
+function safeSnapshotPath(root:string,name:string,missingOK:boolean) {
+  const path=join(root,name),info=lstatSync(path,{throwIfNoEntry:!missingOK});
+  if(!info)return undefined;
   if(info.isSymbolicLink()||!info.isDirectory()||realpathSync(path)!==resolve(path))throw Error('Unsafe managed snapshot');
+  return path;
+}
+function verifiedEntry(root:string,entry:Entry) {
+  const path=safeSnapshotPath(root,entry.name,false)!;
   const manifest=verifySnapshot(path);
   if(manifest.createdAt!==entry.createdAt||digest(readFileSync(join(path,'manifest.json')))!==entry.manifestSha256)throw Error('Managed snapshot identity mismatch');
   return manifest;
@@ -65,12 +88,13 @@ function readState(root:string):State|undefined {
 export function policyStatus(root:string,policy=loadPolicy(),now=new Date()) {
   const catalog=readCatalog(root),state=readState(root),alerts:string[]=[],valid:Entry[]=[],invalid:string[]=[];
   for(const entry of catalog.entries)try{verifiedEntry(root,entry);valid.push(entry);}catch{invalid.push(entry.name);}
-  valid.sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
-  const latest=valid[0],schedule=scheduleAt(policy,now),ageMinutes=latest?(now.getTime()-Date.parse(latest.createdAt))/60000:null;
+  const latest=newestFirst(valid)[0],schedule=scheduleAt(policy,now),ageMinutes=latest?(now.getTime()-Date.parse(latest.createdAt))/60000:null;
   if(!latest)alerts.push('NO_VERIFIED_BACKUP');
   if(ageMinutes!==null&&ageMinutes<0)alerts.push('BACKUP_FROM_FUTURE');
   if(ageMinutes!==null&&ageMinutes>policy.rpoMinutes!)alerts.push('RPO_EXCEEDED');
   if(invalid.length)alerts.push('SNAPSHOT_INVALID');
+  if(catalog.pendingDeletion?.length)alerts.push('RETENTION_PENDING');
+  if(policy.retentionCount!==undefined&&catalog.entries.length>policy.retentionCount)alerts.push('RETENTION_LIMIT_EXCEEDED');
   if(state?.status==='failed')alerts.push('LAST_RUN_FAILED');
   if(state?.status==='running') {
     let alive=state.host===hostname();try{if(alive)process.kill(state.pid,0);}catch(error:any){if(error.code==='ESRCH')alive=false;}
@@ -100,28 +124,41 @@ export function runPolicyBackup(source:string,root:string,codeVersion:string,pol
     }catch(error:any){atomicJSON(join(checked.root,stateName),{...state,status:'failed',failures:state.failures+1,lastErrorCode:/^[A-Z0-9_]{1,48}$/.test(error.code??'')?error.code:'BACKUP_FAILED',elapsedMs:Date.now()-start});throw error;}
   }finally{lock.release();}
 }
-/** Only catalogued, fully verified snapshots older than the policy window qualify. Unknown bytes stay untouched. */
-export function retainBackups(source:string,root:string,policy=loadPolicy(),apply=false,now=new Date()) {
+/** Apply the retention policy to verified snapshots belonging to this dataset. */
+export function retainBackups(source:string,root:string,policy=loadPolicy(),apply=false,now=new Date(),keepExistingLatest?:string) {
   const checked=guardedRoot(source,root),lock=dataLock(checked.root,'backup-retention');
   try {
     const catalog=readCatalog(checked.root);if(catalog.dataset!==checked.dataset)throw Error('Backup root belongs to another dataset');
     const valid:Entry[]=[],protectedSnapshots:string[]=[];
     for(const entry of catalog.entries)try{verifiedEntry(checked.root,entry);valid.push(entry);}catch{protectedSnapshots.push(entry.name);}
-    valid.sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
-    const newest=valid[0],fresh=newest&&Date.parse(newest.createdAt)<=now.getTime()&&now.getTime()-Date.parse(newest.createdAt)<=policy.rpoMinutes!*60000;
-    const eligible=fresh?valid.filter(entry=>entry!==newest&&now.getTime()-Date.parse(entry.createdAt)>policy.retentionDays!*86400000):[];
+    const ordered=newestFirst(valid),newest=ordered[0],fresh=newest&&Date.parse(newest.createdAt)<=now.getTime()&&now.getTime()-Date.parse(newest.createdAt)<=policy.rpoMinutes*60000;
+    if(keepExistingLatest!==undefined&&(newest?.name!==keepExistingLatest||Date.parse(newest.createdAt)>now.getTime()))throw Error('Expected latest verified snapshot does not match');
+    let eligible:Entry[]=[];
+    if(keepExistingLatest!==undefined)eligible=ordered.slice(1);
+    else if(fresh)eligible=policy.retentionCount!==undefined?ordered.slice(policy.retentionCount):
+      ordered.slice(1).filter(entry=>now.getTime()-Date.parse(entry.createdAt)>policy.retentionDays*86400000);
     const removed:string[]=[];
-    if(apply&&!fresh)throw Error('Retention requires a fresh verified recovery point');
-    if(apply&&readState(checked.root)?.status!=='ok')throw Error('Resolve the unsuccessful backup run before retention');
-    if(apply&&protectedSnapshots.length)throw Error('Invalid managed snapshots require investigation before retention');
-    for(const entry of apply?eligible:[]) {
-      // Repeat identity, complete inventory and real-path checks immediately before recursive removal.
-      verifiedEntry(checked.root,entry);const target=realpathSync(join(checked.root,entry.name));
-      if(dirname(target)!==realpathSync(checked.root))throw Error('Retention target escaped backup root');
-      rmSync(target,{recursive:true});removed.push(entry.name);
-      catalog.entries=catalog.entries.filter(value=>value.name!==entry.name);atomicJSON(join(checked.root,catalogName),catalog);
+    if(apply&&keepExistingLatest===undefined){
+      if(!fresh)throw Error('Retention requires a fresh verified recovery point');
+      if(readState(checked.root)?.status!=='ok')throw Error('Resolve the unsuccessful backup run before retention');
     }
-    const known=new Set([catalogName,stateName,'.station-lock',...catalog.entries.map(entry=>entry.name)]);
-    return {applied:apply,eligible:eligible.map(entry=>entry.name),removed,protectedSnapshots,unknown:readdirSync(checked.root).filter(name=>!known.has(name)),hasFreshRecoveryPoint:Boolean(fresh)};
+    if(apply&&protectedSnapshots.length)throw Error('Invalid managed snapshots require investigation before retention');
+    const pending=catalog.pendingDeletion??[];
+    if(apply&&(pending.length||eligible.length)){
+      const names=new Set(eligible.map(entry=>entry.name));
+      // Record each verified removal before deleting it so interrupted cleanup can resume.
+      catalog.entries=catalog.entries.filter(entry=>!names.has(entry.name));
+      catalog.pendingDeletion=[...pending,...names];
+      atomicJSON(join(checked.root,catalogName),catalog);
+      for(const name of catalog.pendingDeletion){
+        const target=safeSnapshotPath(checked.root,name,true);
+        if(target)rmSync(target,{recursive:true});
+        removed.push(name);
+      }
+      delete catalog.pendingDeletion;
+      atomicJSON(join(checked.root,catalogName),catalog);
+    }
+    const known=new Set([catalogName,stateName,'.station-lock',...pending,...catalog.entries.map(entry=>entry.name)]);
+    return {applied:apply,eligible:[...pending,...eligible.map(entry=>entry.name)],removed,protectedSnapshots,unknown:readdirSync(checked.root).filter(name=>!known.has(name)),hasFreshRecoveryPoint:Boolean(fresh)};
   }finally{lock.release();}
 }
