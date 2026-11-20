@@ -11,10 +11,18 @@ cd "$app"
 systemctl is-active --quiet pm-web
 started=$(date +%s)
 stopped=0
+pidfile=$(mktemp /run/pm-web-backup-pid.XXXXXX)
 restart() {
   result=$?
   trap - EXIT
   if [ "$stopped" = 1 ]; then
+    # V8 aborts and timeout kills can bypass Node's lock-release handlers.
+    if [ "$result" != 0 ] && read -r backup_pid < "$pidfile"; then
+      node --experimental-strip-types scripts/data-maintenance.ts unlock \
+        --data "$data" --expected-pid "$backup_pid" --expected-purpose backup || result=1
+      node --experimental-strip-types scripts/data-maintenance.ts unlock \
+        --data "$root" --expected-pid "$backup_pid" --expected-purpose backup-policy || result=1
+    fi
     systemctl start pm-web || result=1
     ready=0
     for attempt in $(seq 1 40); do
@@ -23,6 +31,7 @@ restart() {
     done
     [ "$ready" = 1 ] || result=1
   fi
+  rm -f -- "$pidfile" || result=1
   elapsed=$(( $(date +%s) - started ))
   echo "backup_exit=$result total_maintenance_seconds=$elapsed"
   [ "$elapsed" -le 300 ] || result=1
@@ -31,5 +40,6 @@ restart() {
 trap restart EXIT
 stopped=1
 systemctl stop pm-web
-timeout --signal=TERM --kill-after=5s 235s node --experimental-strip-types scripts/backup-policy.ts run \
+timeout --signal=TERM --kill-after=5s 235s bash -c 'printf "%s\n" "$$" > "$1"; shift; exec node "$@"' \
+  bash "$pidfile" --experimental-strip-types scripts/backup-policy.ts run \
   --data "$data" --root "$root" --offline-confirmed yes --manual yes

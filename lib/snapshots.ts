@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, lstatSync, readdirSync, readFileSync, mkdirSync, copyFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, readFileSync, mkdirSync, copyFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
 import { join, resolve, relative, dirname, basename, isAbsolute, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { digest, fileId } from './attachments.ts';
 import { dataLock } from './data-lock.ts';
 import { capabilities } from './policy.ts';
@@ -14,15 +14,57 @@ type Entry={path:string;size:number;sha256:string};
 export type RecoveryTargets={rpoMinutes:number|null;rtoMinutes:number|null;maxDowntimeMinutes:number|null;retentionDays:number|null};
 export type Manifest={format:1;createdAt:string;codeVersion:string;producerCodeVersion:string;targets:RecoveryTargets;database:ReturnType<typeof inspectData>;files:Entry[]};
 export const pendingTargets:RecoveryTargets={rpoMinutes:null,rtoMinutes:null,maxDowntimeMinutes:null,retentionDays:null};
-function walk(directory:string,prefix=''):Entry[] {
-  const result:Entry[]=[];
+function* walk(directory:string,prefix=''):Generator<Omit<Entry,'sha256'>> {
   for(const name of readdirSync(directory).sort()) {
     const path=join(directory,name),key=prefix?prefix+'/'+name:name,info=lstatSync(path);
     if(info.isSymbolicLink()||(!info.isFile()&&!info.isDirectory()))throw Error('Snapshot rejects non-regular entries');
-    if(info.isDirectory())result.push(...walk(path,key));
-    else result.push({path:key,size:info.size,sha256:digest(readFileSync(path))});
+    if(info.isDirectory())yield* walk(path,key);
+    else yield {path:key,size:info.size};
   }
-  return result;
+}
+function digestFile(path:string,buffer:Buffer) {
+  const hash=createHash('sha256'),fd=openSync(path,'r');
+  try {
+    let bytes:number;
+    while((bytes=readSync(fd,buffer))!==0)hash.update(buffer.subarray(0,bytes));
+    return hash.digest('hex');
+  }finally{closeSync(fd);}
+}
+function fileEvidence(directory:string,exclude:string[]=[]):Entry[] {
+  const buffer=Buffer.allocUnsafe(1024*1024),entries:Entry[]=[];
+  for(const entry of walk(directory)){
+    if(!exclude.includes(entry.path))entries.push({...entry,sha256:digestFile(join(directory,entry.path),buffer)});
+  }
+  return entries;
+}
+function* sortedFinanceChanges(db:DatabaseSync) {
+  // The v1 digest sorts serialized rows and id is their first field. Sort the
+  // small keys first to avoid materializing the complete financial history.
+  const keys=db.prepare('SELECT rowid AS row_id, id FROM finance_changes').all()
+    .map(row=>({rowid:row.row_id ?? null,key:JSON.stringify(row.id)}))
+    .sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  const readRow=db.prepare('SELECT * FROM finance_changes WHERE rowid=?');
+  let start=0;
+  while(start<keys.length){
+    let end=start+1;
+    while(end<keys.length&&keys[start].key===keys[end].key)end++;
+    // SQLite permits repeated NULLs in a TEXT primary key. Preserve the v1
+    // ordering even for that case by sorting the complete tied rows.
+    yield* keys.slice(start,end).map(({rowid})=>JSON.stringify(readRow.get(rowid))).sort();
+    start=end;
+  }
+}
+function tableEvidence(db:DatabaseSync,table:string) {
+  const rows=table==='finance_changes'?sortedFinanceChanges(db):
+    Array.from(db.prepare('SELECT * FROM '+table).iterate(),row=>JSON.stringify(row)).sort();
+  const hash=createHash('sha256');
+  let count=0;
+  for(const row of rows){
+    if(count>0)hash.update('\n');
+    hash.update(row);
+    count++;
+  }
+  return {count,sha256:hash.digest('hex')};
 }
 export function inspectData(directory:string) {
   const db=new DatabaseSync(join(directory,dbName),{readOnly:true});
@@ -57,7 +99,7 @@ export function inspectData(directory:string) {
     if(latest>=11)verifyFinanceEvidence(db);
     const state:Record<string,{count:number;sha256:string}>={};
     for(const table of [...tables,...(latest>=11?financeTables:[])].filter(table=>!((latest<2&&['audit_events','file_jobs'].includes(table))||(latest<3&&table==='identities')||(latest<4&&['permission_groups','project_members','project_access'].includes(table))||(latest<5&&table==='timing_versions')||(latest<6&&table==='timing_imports')||(latest<7&&['timing_drafts','timing_edit_leases','timing_archives','timing_adoptions'].includes(table))||(latest<8&&table==='timing_version_deletions')||(latest<9&&table==='timing_history_index')||(latest<10&&['projects_cards','articles_cards'].includes(table))))) {
-      const rows=db.prepare('SELECT * FROM '+table).all();state[table]={count:rows.length,sha256:digest(Buffer.from(rows.map(row=>JSON.stringify(row)).sort().join('\n')))};
+      state[table]=tableEvidence(db,table);
     }
     for(const table of ['projects','articles'])for(const row of db.prepare('SELECT * FROM '+table).all() as any[]) {
       if(JSON.parse(row.data).id!==row.id||!Number.isSafeInteger(row.version)||row.version<0||(table==='projects'&&(!Number.isSafeInteger(row.revision)||row.revision<0)))throw Error('Resource identity/version mismatch');
@@ -70,9 +112,10 @@ export function inspectData(directory:string) {
       const predecessors=db.prepare('SELECT predecessor_id FROM dependencies WHERE task_id=?').all(row.id).map(row=>row.predecessor_id).sort();
       if(JSON.stringify(predecessors)!==JSON.stringify([...value.predecessors].sort()))throw Error('Dependency representation mismatch');
     }
-    for(const row of db.prepare('SELECT * FROM attachments').all() as any[]) {
+    const attachmentBuffer=Buffer.allocUnsafe(1024*1024);
+    for(const row of db.prepare('SELECT * FROM attachments').iterate() as Iterable<any>) {
       const path=join(directory,'uploads',fileId(row.id)),info=lstatSync(path);
-      if(!info.isFile()||info.isSymbolicLink()||info.size!==row.size||(row.sha256&&digest(readFileSync(path))!==row.sha256))throw Error('Attachment bytes mismatch');
+      if(!info.isFile()||info.isSymbolicLink()||info.size!==row.size||(row.sha256&&digestFile(path,attachmentBuffer)!==row.sha256))throw Error('Attachment bytes mismatch');
     }
     return {migrations,tables:state};
   }finally{db.close();}
@@ -104,15 +147,18 @@ export function backupSnapshot(directory:string,target:string,codeVersion:string
       budget();
       const path=join(stage,entry.path);mkdirSync(dirname(path),{recursive:true});copyFileSync(join(directory,entry.path),path);
     }
-    const manifest:Manifest={format:1,createdAt:snapshotAt,codeVersion,producerCodeVersion,targets,database:inspectData(stage),files:walk(stage)};
+    const files=fileEvidence(stage);
+    const manifest:Manifest={format:1,createdAt:snapshotAt,codeVersion,producerCodeVersion,targets,database:inspectData(stage),files};
     const encoded=JSON.stringify(manifest,null,2)+'\n';writeFileSync(join(stage,'manifest.json'),encoded,{flag:'wx'});
     budget();renameSync(stage,destination);
     // A failed/killed operation before this final marker is never accepted by verify/restore.
     writeFileSync(join(destination,'COMPLETE'),digest(Buffer.from(encoded))+'\n',{flag:'wx'});
-    return verifySnapshot(destination);
+    // The database was inspected in staging. Recheck those exact bytes at the
+    // final destination without repeating the logical inspection.
+    return verifySnapshotFiles(destination);
   }finally{lock.release();}
 }
-export function verifySnapshot(directory:string):Manifest {
+function verifySnapshotFiles(directory:string):Manifest {
   if(basename(resolve(directory)).startsWith('.incomplete-'))throw Error('Incomplete snapshot');
   const encoded=readFileSync(join(directory,'manifest.json')),marker=readFileSync(join(directory,'COMPLETE'),'utf8').trim();
   if(digest(encoded)!==marker)throw Error('Manifest checksum mismatch');
@@ -123,8 +169,12 @@ export function verifySnapshot(directory:string):Manifest {
     if(typeof entry.path!=='string'||entry.path.includes('\\')||entry.path.startsWith('/')||entry.path.split('/').some(part=>!part||part==='.'||part==='..'||part.includes(':'))||seen.has(entry.path)||!([dbName].includes(entry.path)||entry.path.startsWith('uploads/')||entry.path.startsWith('quarantine/')))throw Error('Unsafe manifest path');
     seen.add(entry.path);
   }
-  const actual=walk(directory).filter(entry=>!['manifest.json','COMPLETE'].includes(entry.path));
+  const actual=fileEvidence(directory,['manifest.json','COMPLETE']);
   if(JSON.stringify(actual)!==JSON.stringify([...manifest.files].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0)))throw Error('Snapshot file inventory/checksum mismatch');
+  return manifest;
+}
+export function verifySnapshot(directory:string):Manifest {
+  const manifest=verifySnapshotFiles(directory);
   if(JSON.stringify(inspectData(directory))!==JSON.stringify(manifest.database))throw Error('Snapshot database evidence mismatch');
   return manifest;
 }
@@ -133,7 +183,8 @@ export function restoreSnapshot(snapshot:string,target:string) {
   const stage=join(dirname(destination),'.restore-incomplete-'+randomUUID());mkdirSync(stage);mkdirSync(join(stage,'uploads'));mkdirSync(join(stage,'quarantine'));
   for(const entry of manifest.files){const path=join(stage,entry.path);mkdirSync(dirname(path),{recursive:true});copyFileSync(join(snapshot,entry.path),path);}
   if(JSON.stringify(inspectData(stage))!==JSON.stringify(manifest.database))throw Error('Restored database mismatch');
-  for(const entry of manifest.files){const bytes=readFileSync(join(stage,entry.path));if(bytes.length!==entry.size||digest(bytes)!==entry.sha256)throw Error('Restored bytes mismatch');}
+  const buffer=Buffer.allocUnsafe(1024*1024);
+  for(const entry of manifest.files){const path=join(stage,entry.path);if(lstatSync(path).size!==entry.size||digestFile(path,buffer)!==entry.sha256)throw Error('Restored bytes mismatch');}
   writeFileSync(join(stage,'restore-receipt.json'),JSON.stringify({format:1,restoredAt:new Date().toISOString(),snapshotCreatedAt:manifest.createdAt,codeVersion:manifest.codeVersion,mode:'whole-snapshot'}));
   renameSync(stage,destination);return {directory:destination,codeVersion:manifest.codeVersion};
 }

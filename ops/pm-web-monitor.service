@@ -7,4 +7,5 @@ Type=oneshot
 User=root
 UMask=0077
 ExecStart=/bin/bash /WWW/pm-web-current/ops/monitor.sh
-TimeoutStartSec=60
+# Verification rereads catalogued database files and checks financial history.
+TimeoutStartSec=12min

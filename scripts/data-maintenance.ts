@@ -18,7 +18,12 @@ const directory=()=>resolve(required('data'));
 const root=fileURLToPath(new URL('../',import.meta.url));
 const started=performance.now();
 async function main() {
-  if(command==='unlock'){unlockDeadProcess(directory());return {unlocked:true};}
+  if(command==='unlock') {
+    const expected=options.has('expected-pid')||options.has('expected-purpose')?
+      {pid:Number(required('expected-pid')),purpose:required('expected-purpose')}:undefined;
+    if(expected&&(!Number.isSafeInteger(expected.pid)||expected.pid<1))throw Error('Invalid expected lock owner PID');
+    return {unlocked:unlockDeadProcess(directory(),expected)};
+  }
   if(command==='verify')return verifySnapshot(resolve(required('snapshot')));
   if(command==='restore')return restoreSnapshot(resolve(required('snapshot')),resolve(required('target')));
   if(required('offline-confirmed')!=='yes')throw Error('Stop all writers and supply --offline-confirmed yes');

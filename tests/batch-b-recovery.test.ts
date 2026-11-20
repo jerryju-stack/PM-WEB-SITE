@@ -70,7 +70,12 @@ for(const point of ['upload-intent','upload-part','upload-rename','upload-commit
   try {
     await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('crash boundary timeout: '+stderr)),10000);child.once('message',message=>{clearTimeout(timer);assert.equal((message as any).point,point);resolve();});child.once('exit',()=>{clearTimeout(timer);reject(Error('worker exited before boundary: '+stderr));});child.once('error',reject);});
     await new Promise<void>(resolve=>{child.once('exit',()=>resolve());child.kill('SIGKILL');});assert.ok(child.signalCode||child.exitCode!==0);
-    unlockIfNeeded(f.directory);
+    assert.equal(unlockDeadProcess(f.directory,{pid:child.pid!,purpose:'backup'}),false);
+    assert.ok(existsSync(join(f.directory,'.station-lock')));
+    const owner=JSON.parse(readFileSync(join(f.directory,'.station-lock','owner.json'),'utf8'));
+    assert.equal(unlockDeadProcess(f.directory,{pid:child.pid!+1,purpose:owner.purpose}),false);
+    assert.equal(unlockDeadProcess(f.directory,{pid:child.pid!,purpose:owner.purpose}),true);
+    assert.equal(unlockDeadProcess(f.directory,{pid:child.pid!,purpose:owner.purpose}),false);
     if(point==='upload-commit') {
       // Worker was killed without close(): committed rows still depend on a real WAL here.
       assert.ok(existsSync(join(f.directory,'project-station.sqlite-wal')));

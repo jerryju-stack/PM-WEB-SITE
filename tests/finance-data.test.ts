@@ -4,6 +4,7 @@ import {mkdtempSync,readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
 import {openStore,passwordHash} from '../lib/database.ts';
 import {applyMigrations,migrations} from '../lib/migrations.ts';
 import {accountService} from '../lib/accounts.ts';
@@ -183,8 +184,13 @@ test('P04 migration 10 -> 11 is atomic, preserves legacy data and empty finance,
     service.activate(actor,'p',r.id,{requestKey:'activate',reason:'synthetic',revision:1,stateRevision:1},context);
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(),[]);
   } finally {store.db.close();}
-  store=openStore(directory);store.db.close();
+  store=openStore(directory);
+  const legacyChanges=store.db.prepare('SELECT * FROM finance_changes').all().map(row=>JSON.stringify(row)).sort();
+  store.db.close();
   const beforeBackup=inspectData(directory),snapshot=join(parent,'backup'),restored=join(parent,'restored');
+  assert.deepEqual(beforeBackup.tables.finance_changes,{
+    count:legacyChanges.length,sha256:createHash('sha256').update(legacyChanges.join('\n')).digest('hex'),
+  });
   backupSnapshot(directory,snapshot,'p04-synthetic');verifySnapshot(snapshot);restoreSnapshot(snapshot,restored);
   assert.deepEqual(inspectData(restored),beforeBackup);
   for(const table of financeTables)assert.ok(beforeBackup.tables[table]);
