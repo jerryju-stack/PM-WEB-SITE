@@ -222,9 +222,10 @@ async function checkMeasuredBatch(){
   await signIn(context);
   await openCaseDraft(context);
   const page=await context.newPage();
-  await page.goto(finance+'/operations'+query+'&product=outboard&opsView=routes');
-  await page.locator('.fin-op-product a[id^="route-p09:"]').first().click();
-  await page.locator('#fin-record-batch').click();
+  await page.goto(finance+'/operations'+query+'&product=outboard');
+  const design=new URL(await page.locator('a[id^="operation-outboard-"]').first().getAttribute('href'),base);
+  design.pathname=design.pathname.replace(/\/([^/]+)$/,'/batch-$1');
+  await page.goto(design.href);
   const form=page.locator('#fin-impact-form');
   const values={reviewer:'Local acceptance',reference:'Isolated test batch for navigation',batch:'CASE-001-LOCAL-TEST',date:'2019-07-01','person-hours':'2','good-pieces':'100'};
   for(const [key,value] of Object.entries(values))await form.locator('[name="'+key+'"]').fill(value);
@@ -258,11 +259,10 @@ async function checkMeasuredBatch(){
   await detail.getByRole('link',{name:'Design AME-001',exact:true}).last().waitFor();
   assert.equal(await detail.locator('.fin-op-line a[href*="/investment/"]').count(),1);
   await batch.scrollIntoViewIfNeeded();await screenshot(page,'isolated-measured');
+  const batchUrl=page.url();
   await page.locator('#fin-operation-records').click();
-  await page.getByRole('heading',{name:'Routes & Batch Measurements'}).waitFor();
-  assert.equal(await page.getByText('Active design',{exact:true}).count(),1);
-  const measuredLink=page.getByRole('link',{name:/Pilot · CASE-001-LOCAL-TEST/});
-  await measuredLink.click();await page.locator('#fin-impact-form').waitFor();
+  await page.getByRole('heading',{name:'Operations and direct labor'}).waitFor();
+  await page.goto(batchUrl);await page.locator('#fin-impact-form').waitFor();
   const selection=page.locator('#fin-impact-form');
   await selection.locator('[name=reviewer]').fill('Local acceptance');
   await selection.locator('[name=reference]').fill('Isolated review of measured labor basis');
@@ -391,6 +391,8 @@ try{
     const stationTables=page.getByRole('region',{name:/^Product operations and cycle times/});
     const stationTable=stationTables.first();
     const annualLabor=page.getByRole('region',{name:'Annual unit labor forecast',exact:true});
+    assert.deepEqual(await page.getByRole('navigation',{name:'Manufacturing views'}).getByRole('link').allTextContents(),
+      ['Operations & cycle times','Unit labor by year']);
     assert.deepEqual(await manufacturing.locator('.fin-value').allTextContents(),['0.192%','10,864.50','2.7161','453.00']);
     const columns=await manufacturing.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
     assert.equal(columns,width>800?4:2);
@@ -439,13 +441,13 @@ try{
     assert.equal(await filter('period').inputValue(),'year-2020');
     await back.click();await annualLabor.waitFor();
     await page.goto(finance+'/operations?version='+run.original);await stationTable.waitFor();
-    await page.locator('#operations-product-outboard').click();await title('Routes & Batch Measurements').waitFor();
+    await page.locator('#operations-product-outboard').click();await title('Operations and direct labor').waitFor();
     await scope('outboard','year-2019');
     const product=page.locator('.fin-op-product');
-    assert.equal(await product.count(),1);
-    assert.match(await product.innerText(),/No measured batch recorded/);
-    assert.match(await product.innerText(),/43\.1982/);
-    await product.getByRole('link',{name:'Design AME-001',exact:true}).click();await page.locator('.fin-impact > summary').waitFor();
+    assert.equal(await stationTables.count(),1);
+    assert.match(await stationTable.innerText(),/43\.1982/);
+    await page.getByText('Design assumptions',{exact:true}).click();
+    await page.getByRole('link',{name:'Design AME-001',exact:true}).click();await page.locator('.fin-impact > summary').waitFor();
     await title('Design AME-001').waitFor();await scope('outboard','year-2019');
     if(width===1440&&theme==='light'){
       await page.locator('.fin-impact > summary').click();
@@ -460,7 +462,7 @@ try{
     await back.click();await scope('outboard','year-2019');
     await page.goBack();await scope('','');
     await page.locator('#operations-product-center').click();await scope('center','year-2019');
-    await product.getByRole('link',{name:'Design AME-001',exact:true}).click();
+    await stationTable.locator('a[id^=operation-center-]').first().click();
     await title('Design AME-001').waitFor();
     const centerAsset=page.locator('.fin-op-product .fin-op-line a[href*="/investment/"]');
     assert.equal(new URL(await centerAsset.getAttribute('href'),base).pathname,assetPath);
@@ -472,9 +474,12 @@ try{
     assert.deepEqual(repeats,['2','2']);
     assert.match(await product.innerText(),/No linked asset in this version/);
     await filter('period').selectOption('year-2020');await scope('double_buckle','year-2020');
-    await title('Routes & Batch Measurements').waitFor();
+    await title('Operations and direct labor').waitFor();
     assert.match(await page.locator('.fin-scope').innerText(),/2020/);
     await page.goBack();await scope('double_buckle','year-2019');
+    await page.goto(finance+'/operations?version='+run.original+'&opsView=routes&product=double_buckle&period=year-2020');
+    await stationTable.waitFor();await scope('double_buckle','year-2020');
+    assert.equal(new URL(page.url()).searchParams.get('opsView'),'stations');
     await page.goto(finance+'/operations?version='+run.original+'&period=year-2027');
     await manufacturing.waitFor();
     assert.deepEqual((await manufacturing.locator('.fin-value').allTextContents()).slice(1,4),['0.00','—','453.00']);

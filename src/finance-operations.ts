@@ -31,7 +31,7 @@ function renderSource(scope:Scope,item:Source,dictionary:Dictionary,link:RecordL
     (item.issues.length?'<ul class="fin-op-issues">'+item.issues.map(issue=>'<li>'+html(issue)+'</li>').join('')+'</ul>':'')+
     '<details class="fin-op-archive"><summary>Calculation basis</summary><p>Station load is CT × repeats ÷ units per cycle. Demand takt uses allocated net time and demand. '+
     'Line balance uses the number of stations and the bottleneck load. Capacity applies the equipment loss factor once. '+
-    'Design labor uses independent labor efficiency. Measured labor uses actual person-hours divided by good pieces.</p></details>'+
+    (measured?'Measured labor uses actual person-hours divided by good pieces.':'Design labor uses independent labor efficiency.')+'</p></details>'+
     '<div class="fin-op-lines">'+item.lines.map(line=>{
       const equipment=linkedAssets(scope,line.line);
       return '<section class="fin-op-line"><h4>'+html(line.line)+(line.shared?' · Shared line':'')+'</h4>'+
@@ -50,7 +50,7 @@ function renderSource(scope:Scope,item:Source,dictionary:Dictionary,link:RecordL
     }).join('')+'</div>';
 }
 
-export type OperationsView='stations'|'annual'|'routes';
+export type OperationsView='stations'|'annual';
 type OperationPageOptions={
   source:string;view:OperationsView;periodLabel:string;versionLabel:string;periods:{key:string;label:string}[];
   canOperate:boolean;canCalibrate:boolean;draft:boolean;dictionary:Dictionary;linkedAssets:LinkedAssets;
@@ -59,7 +59,6 @@ type OperationPageOptions={
 };
 const selectedRecord=(scope:Scope)=>scope.records.find(record=>record.key===scope.selectedKey);
 const shownDesign=(scope:Scope)=>selectedRecord(scope)??scope.records.find(record=>record.record.type==='design');
-const numbering=new Intl.NumberFormat('en');
 const amount=(value:number,places:number)=>new Intl.NumberFormat('en',{minimumFractionDigits:places,maximumFractionDigits:places}).format(value);
 const percentages=new Intl.NumberFormat('en',{style:'percent',maximumFractionDigits:2});
 const percentage=(value:string|null|undefined)=>value==null?missing:percentages.format(Number(value));
@@ -189,7 +188,8 @@ function stationOverview(scopes:Scope[],link:RecordLink,options:OperationPageOpt
     return '<details class="fin-op-overview-product" open><summary>'+html(scope.label)+'</summary>'+
       (rows.length?table(['Product / operation','Operators','CT (s/cycle)','Cycles / piece','Equipment OEE / A × Q','Labor efficiency',
         'Rate / person-hour','Labor / good piece','Evidence basis','Good pieces / cycle'],rows.join(''),'Product operations and cycle times · '+scope.label):
-        '<p class="fin-muted">No station assumptions are recorded for this period.</p>')+equipmentTable(scope,options)+'</details>';
+        '<p class="fin-muted">No station assumptions are recorded for this period.</p>')+
+      designAssumptions(scope,link,options)+equipmentTable(scope,options)+'</details>';
   });
   const body='<section class="fin-panel fin-business-overview fin-op-overview"><h2>Operations and direct labor</h2>'+
     '<p class="fin-muted">'+html(periodLabel)+' · '+html(options.overview.currency)+'</p>'+summaryDetails(options)+sections.join('')+'</section>';
@@ -210,15 +210,15 @@ function annualLabor(scopes:Scope[],periods:OperationPageOptions['periods'],link
       '<p class="fin-muted">No production demand is available for the selected products and version.</p>')+'</section>';
 }
 
-function routeRegistry(scopes:Scope[],link:RecordLink,options:OperationPageOptions) {
-  const {periodLabel,canOperate,canCalibrate,draft,linkedAssets}=options;
-  return '<section class="fin-panel"><h2>Routes &amp; Batch Measurements</h2>'+
-    '<p class="fin-muted">'+html(periodLabel)+' · '+html(options.versionLabel)+'</p>'+
-    scopes.map(scope=>{
-      const selected=selectedRecord(scope),archive=scope.archive;
-      const actions=canOperate&&draft?'<div class="fin-actions">'+financeUrl(link(scope,'new-design'),'Submit design','fin-design-'+scope.productKey)+
-        (canCalibrate?financeUrl(link(scope,'rate'),'Calibrate rate','fin-rate-'+scope.productKey):'')+'</div>':'';
-      const archived=archive?'<details class="fin-op-archive"><summary>Archived AME / Financials design</summary>'+
+function designAssumptions(scope:Scope,link:RecordLink,options:OperationPageOptions) {
+  const {draft,canOperate,canCalibrate,linkedAssets}=options;
+  const designs=scope.records.filter(item=>item.record.type==='design');
+  const actions=[
+    draft&&canOperate?financeUrl(link(scope,'new-design'),'Submit design','fin-design-'+scope.productKey):'',
+    draft&&canCalibrate?financeUrl(link(scope,'rate'),'Calibrate rate','fin-rate-'+scope.productKey):''
+  ].filter(Boolean);
+  const archive=scope.archive;
+  const archived=archive?'<details class="fin-op-archive"><summary>Workbook assumptions</summary>'+
         '<p>Archived SOP labor '+text(archive.labor.value)+' '+html(scope.currency)+'/piece · '+html(archive.labor.reference)+
         '<br>Archived rate '+text(archive.rate.value)+' '+html(scope.currency)+'/person-hour · '+html(archive.rate.reference)+'</p>'+
         table(['Line / Financials','Operators','CT (s)','Repeats/piece','Equipment OEE','Labor efficiency / allowance'],
@@ -226,36 +226,27 @@ function routeRegistry(scopes:Scope[],link:RecordLink,options:OperationPageOptio
           (row.lineKey?linkedAssets(scope,row.lineKey).map(asset=>financeUrl(asset.href,asset.title)).join(' · '):'')+'</th>'+
           [row.people,row.ct,{value:row.repeats,reference:null},row.oee].map(field=>'<td>'+text(field?.value)+(field?.reference?'<small class="fin-state">'+html(field.reference)+'</small>':'')+'</td>').join('')+
           '<td>'+text(row.efficiency.value)+' / '+text(row.allowance.value)+'<small class="fin-state">'+html(row.efficiency.reference)+' · '+html(row.allowance.reference)+'</small></td></tr>').join(''))+'</details>':'';
-      const records=scope.records.length?table(['Source revision / batch','Reviewer','Evidence','Timing coverage','Use'],scope.records.map(item=>
-        '<tr><th scope="row">'+financeUrl(link(scope,item.key),name(item),'route-'+item.key)+'</th>'+cell(item.record.reviewer)+cell(item.record.reference)+
-        cell(item.issues.length?item.issues.join(' '):'Complete')+(item.key===scope.selectedKey?'<td><strong>Active '+(item.record.type==='actual'?'measured':'design')+'</strong></td>':'<td>Available for review</td>')+
-        '</tr>').join('')):'<p>No station route or measured batch has been recorded for this period.</p>';
-      const batchCount=scope.records.filter(item=>item.record.type==='actual').length;
-      const operationsCount=shownDesign(scope)?.lines.reduce((count,line)=>count+line.stations.length,0)??archive?.operations.length??0;
-      return '<section class="fin-op-product"><h3>'+html(scope.label)+'</h3><p>Demand '+text(scope.demand)+' good pieces · Labor basis '+
-        html(selected?name(selected):archive?'Archived design':'Existing labor basis')+'</p><p>Product operations '+numbering.format(operationsCount)+
-        ' · Measured batches '+numbering.format(batchCount)+'</p>'+
-        (scope.rate?'<p>Calibrated rate '+html(scope.rate.rate)+' '+html(scope.rateCurrency)+'/person-hour · '+html(scope.rate.reviewer)+' · '+html(scope.rate.reference)+'</p>':'')+
-        (scope.selection?'<p>Basis reviewed by '+html(scope.selection.reviewer)+' · '+html(scope.selection.reference)+'</p>':'')+
-        actions+archived+records+(batchCount?'':'<p class="fin-muted">No measured batch recorded for this product and period.</p>')+'</section>';
-    }).join('')+'</section>';
+  if(!actions.length&&!designs.length&&!archive)return '';
+  const revisions=designs.map(item=>'<li>'+financeUrl(link(scope,item.key),name(item),'route-'+item.key)+
+    (item.key===scope.selectedKey?' · Active design':'')+'</li>').join('');
+  return '<details class="fin-op-archive"><summary>Design assumptions</summary>'+
+    (revisions?'<ul>'+revisions+'</ul>':'')+archived+
+    (actions.length?'<div class="fin-actions">'+actions.join('')+'</div>':'')+'</details>';
 }
 
 export function operationsPage(scopes:Scope[],link:RecordLink,options:OperationPageOptions) {
   if(!options.source){
     if(options.view==='stations')return stationOverview(scopes,link,options);
-    return {summary:'',body:options.view==='annual'?annualLabor(scopes,options.periods,link):routeRegistry(scopes,link,options)};
+    return {summary:'',body:annualLabor(scopes,options.periods,link)};
   }
   const scope=scopes.find(scope=>scope.records.some(record=>record.key===options.source));
   const record=scope?.records.find(record=>record.key===options.source);
   if(!scope||!record)return {summary:'',body:''};
-  const actions=options.canOperate&&options.draft&&record.record.type==='design'?
-    '<p>'+financeUrl(link(scope,'batch-'+record.key),'Record measured batch','fin-record-batch')+'</p>':'';
   const status=record.key===scope.selectedKey?(record.record.type==='actual'?'Active measured basis':'Active design basis'):'Reference record';
   const access=!options.canOperate?' · Read-only access':options.draft?'':' · '+html(options.versionLabel)+' · Preview only';
   return {summary:'',body:'<section class="fin-panel fin-op-product"><p class="fin-muted">'+html(status)+
     access+' · Current unit labor '+text(scope.currentUnitLabor)+' '+html(scope.currency)+'/piece</p>'+
-    '<p>'+financeUrl(link(scope),'Route and batch records','fin-operation-records')+'</p>'+actions+
+    '<p>'+financeUrl(link(scope),'Operations & cycle times','fin-operation-records')+'</p>'+
     renderSource(scope,record,options.dictionary,link,options.linkedAssets)+'</section>'};
 }
 
@@ -327,7 +318,7 @@ export function operationsEditor(scope:Scope,source:string,canOperate:boolean,ca
         capacityFactors:Object.fromEntries(design.lines.map(l=>[l.line,data.get('factor-'+l.line)||null]))}));
   }
   if(source!==target.key)return;
-  return wrap('Labor basis · Design / Measured','<label>Design / Measured<select name="operation-source" required>'+
+  return wrap('Labor cost basis','<label>Source for this forecast<select name="operation-source" required>'+
     '<option value="">Choose source</option><option value="legacy">'+(scope.archive?'Archived design':'Existing labor basis')+'</option>'+
     scope.records.map(item=>'<option value="'+html(item.key)+'" '+(item.key===target.key?'selected':'')+'>'+html(name(item))+'</option>').join('')+
     '</select></label>',data=>{

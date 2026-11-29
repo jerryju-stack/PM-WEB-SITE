@@ -345,7 +345,8 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
     const marketOptions=market&&!markets.some(item=>item.key===market)?[...markets,...caseChanges?.markets.filter(item=>item.key===market)??[]]:markets;
     const effectiveModule=supportedModule[section],businessSection=['commercial','bom','factory'].includes(effectiveModule);
     const isOperations=section==='operations',requestedOpsView=params.get('opsView');
-    const opsView:OperationsView=requestedOpsView==='annual'||requestedOpsView==='routes'?requestedOpsView:'stations';
+    const opsView:OperationsView=requestedOpsView==='annual'?'annual':'stations';
+    if(isOperations&&requestedOpsView==='routes')params.set('opsView','stations');
     const isFactory=section==='factory-costs';
     const isEngineering=section==='engineering',requestedEngineeringView=params.get('engineeringView');
     const engineeringView:EngineeringView=requestedEngineeringView==='records'||requestedEngineeringView==='validation-hours'?
@@ -441,7 +442,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       isEngineering||isPrototype||isValidation||changes?capitalLink(module,key,changes):link(module+(key?'/'+key:''));
     const operationScope=operations?.find(scope=>scope.productKey===product||scope.records.some(record=>record.key===sourceKey))??
       (operations?.length===1?operations[0]:null);
-    const operationsLink=(scope:{productKey:string;period:string},source='',view:OperationsView='routes')=>
+    const operationsLink=(scope:{productKey:string;period:string},source='',view:OperationsView='stations')=>
       capitalLink('operations',source,{product:scope.productKey,period:scope.period,opsView:view,market:null});
     const isDraft=shared&&!browseOnly;
     const draftState=workspace.sharedDraft;
@@ -766,7 +767,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
     const marketFilter=businessSection&&effectiveModule!=='factory'?'<label>Market<select id="fin-filter-market" data-filter-key="market">'+options(marketOptions,market,'All markets')+'</select></label>':'';
     const salesForecast=isCommercial&&!sourceKey;
     const bomForecast=isPurchasing&&!sourceKey&&(bomHome||bomView==='markets'||bomView==='annual');
-    const opsOverview=isOperations&&!sourceKey&&opsView!=='routes';
+    const opsOverview=isOperations&&!sourceKey;
     const factoryLanding=isFactory&&!sourceKey&&factoryView!=='inputs'&&!factoryField;
     const engineeringLanding=isEngineering&&!sourceKey&&engineeringView!=='records';
     const engineeringNavigation=isEngineering&&!sourceKey&&!engineeringPackage&&!validationSpec&&active?
@@ -809,7 +810,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
         return '<a data-finance-nav id="fin-factory-'+view+'" href="'+html(href)+'"'+(factoryView===view?' aria-current="page"':'')+'>'+html(label)+'</a>';
       }).join('')+'</nav>':'';
     const opsNavigation=isOperations&&!sourceKey&&active?'<nav class="fin-tabs fin-sales-nav" aria-label="Manufacturing views">'+
-      ([['stations','Operations & cycle times'],['annual','Unit labor by year'],['routes','Routes & batch records']] as const).map(([view,label])=>{
+      ([['stations','Operations & cycle times'],['annual','Unit labor by year']] as const).map(([view,label])=>{
         const href=capitalLink('operations','',{opsView:view,market:null});
         return '<a data-finance-nav id="fin-ops-'+view+'" href="'+html(href)+'"'+(opsView===view?' aria-current="page"':'')+'>'+html(label)+'</a>';
       }).join('')+'</nav>':'';
@@ -982,7 +983,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
         lookup+(matching.length?table(['Input','Product / market','Effective period','Value','Source'],driverRows):'<p class="fin-muted">No matching inputs in this scope.</p>')+
         (pageCount>1?'<div class="fin-actions fin-pagination">'+(page>1?controlLink(page-1,'Previous'):'')+'<span>Page '+page+' / '+pageCount+'</span>'+
           (page<pageCount?controlLink(page+1,'Next'):'')+'</div>':''),anchors):''):
-        drivers.length&&(!isOperations||!sourceKey&&opsView==='routes')&&(!isReturns||!sourceKey&&returnView==='sources')?
+        drivers.length&&!isOperations&&(!isReturns||!sourceKey&&returnView==='sources')?
         sectionPanel('Connected Calculation Inputs',table(['Input','Product / line','Source period','Source'],driverRows)):
         module&&!isOperations&&!development&&!capital&&section!=='budget'&&section!=='returns'?empty('Business entry pending','Connected values are available in the finance dashboard where the selected version provides them.'):'');
     const origin=historyPosition()?.parent??(traceView?params.get('returnTo'):null),originPath=origin?.split('?')[0];
@@ -1009,7 +1010,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       }):
       returnsParent?capitalLink('returns','',{returnDetail:sourceKey?returnsSourceView:null,basis:null}):
       budgetParent?budgetViewLink(sourceKey?budgetView:'allocations'):
-      isOperations&&(sourceKey||opsView!=='stations')?capitalLink('operations','',{opsView:sourceKey?'routes':'stations'}):
+      isOperations&&(sourceKey||opsView!=='stations')?capitalLink('operations','',{opsView:'stations'}):
       isPurchasing&&sourceKey?capitalLink('bom','',{bomView}):
       isPurchasing&&!bomHome&&bomView!=='markets'?capitalLink('bom','',{bomView:'markets',market:null,part:null,rows:null}):
       isCommercial&&sourceKey?capitalLink('commercial','',{salesView:salesParent}):
@@ -1036,8 +1037,8 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
     const salesPageNames:Record<string,string>={products:'Annual Forecast',markets:'Annual Forecast',quotes:'Annual Forecast',inputs:'Source Inputs'};
     const previousBomView=safeOrigin?originParams.get('bomView')??(originParams.has('market')?'parts':'markets'):sourceKey?bomView:'markets';
     const bomPageNames:Record<string,string>={markets:'Market BOMs',parts:'Parts & Suppliers',annual:'Annual Material Cost',inputs:'Source Inputs'};
-    const previousOpsView=safeOrigin?originParams.get('opsView'):sourceKey?'routes':'stations';
-    const opsPageNames:Record<string,string>={stations:'Operations & Cycle Times',annual:'Annual Unit Labor',routes:'Routes & Batch Records'};
+    const previousOpsView=safeOrigin&&originParams.get('opsView')==='annual'?'annual':'stations';
+    const opsPageNames={stations:'Operations & Cycle Times',annual:'Annual Unit Labor'};
     const factoryPageNames:Record<string,string>={breakdown:'Cost Breakdown',annual:'Annual Trends',inputs:'Factory Cost Inputs'};
     const previousFactoryView=safeOrigin?originParams.get('factoryView')??'breakdown':sourceKey&&!factoryField?'inputs':'breakdown';
     const previousEngineeringView=safeOrigin?originParams.get('engineeringView'):sourceKey&&!engineeringPackage?'records':validationSpec?'validation-hours':'packages';
@@ -1071,7 +1072,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       isFactory&&backLabel===titleFor(section)?
       (safeOrigin&&originParams.has('factoryCost')||!safeOrigin&&sourceKey&&factoryField?'Cost Detail':factoryPageNames[previousFactoryView]??backLabel):
       isOperations&&(backLabel===titleFor(section)||!safeOrigin&&opsView!=='stations')?
-      opsPageNames[previousOpsView??'stations']??backLabel:
+      opsPageNames[previousOpsView]:
       isCommercial&&backLabel===titleFor(section)?salesPageNames[previousSalesView]??backLabel:
       isPurchasing&&(!safeOrigin&&!!sourceKey||!safeOrigin&&bomView!=='markets'||backLabel===titleFor(section))?bomPageNames[previousBomView]??backLabel:backLabel;
     const pageTitle=isPurchasing&&sourceKey?(creating?'New purchasing input':picked?.business?.label??'Purchasing input'):
