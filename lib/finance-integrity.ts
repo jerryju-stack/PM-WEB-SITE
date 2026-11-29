@@ -28,6 +28,14 @@ export function verifyFinanceEvidence(db:DatabaseSync) {
       financeDigest(previous.value.snapshot)!==financeDigest(readFinanceSnapshot(db,String(v.project_id),String(v.id))))throw Error('Finance current snapshot mismatch');
   }
   if(db.prepare("SELECT 1 FROM finance_project_state s JOIN finance_versions v ON s.project_id=v.project_id AND s.approved_baseline_id=v.id WHERE v.status<>'frozen'").get())throw Error('Finance baseline is not frozen');
+  if(db.prepare('PRAGMA table_info(finance_versions)').all().some(column=>column.name==='draft_access')){
+    const invalid=db.prepare(`SELECT project_id FROM finance_versions GROUP BY project_id HAVING
+      sum(status='draft' AND draft_access='shared')>1
+      OR sum(draft_access='legacy_review')>0 AND (
+        sum(draft_access='legacy_review')<2 OR sum(status='draft' AND draft_access='shared')>0)
+      OR sum(status='frozen' AND draft_access<>'shared')>0`).get();
+    if(invalid)throw Error('Finance shared draft state is inconsistent');
+  }
   const receiptChange=db.prepare('SELECT version_id,after_sha256,revision_after FROM finance_changes WHERE id=? AND project_id=? AND actor_uid=?');
   for(const r of db.prepare('SELECT project_id,actor_uid,result_json FROM finance_receipts').iterate()) {
     const result=JSON.parse(String(r.result_json)),c=receiptChange.get(result.changeSetId,r.project_id,r.actor_uid);

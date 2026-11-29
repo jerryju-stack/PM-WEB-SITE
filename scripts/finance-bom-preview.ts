@@ -1,0 +1,42 @@
+/** Runs the existing Project Station site with the isolated BOM v7 acceptance Case. */
+import {randomBytes} from 'node:crypto';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {openStore} from '../lib/database.ts';
+import {financeService} from '../lib/finance.ts';
+import {template} from '../lib/schedule.ts';
+import {bomScenario} from '../tests/fixtures/finance-bom.ts';
+
+const root=resolve('.deploy/finance-bom-v7');
+const index=process.env.BOM_REVIEW_RUN??join(root,'latest-run.json');
+const port=Number(process.env.PORT??18767);
+let run:{data:string;project:string;baseline:string;draft:string;credentials:string;port:number};
+if(process.argv.includes('--reuse')){
+  run=JSON.parse(readFileSync(index,'utf8'));
+}else{
+  mkdirSync(root,{recursive:true});
+  const directory=mkdtempSync(join(root,'case-'));
+  const data=join(directory,'data'),credentials=join(directory,'local-login.json'),project='bom-v7-check';
+  const password=randomBytes(24).toString('base64url');
+  process.env.ADMIN_PASSWORD=password;
+  const store=openStore(data),finance=financeService(store),admin=store.get('users','admin');
+  const context={actorId:admin.uid,actorUid:admin.uid,actorName:admin.name,requestId:'isolated-bom-v7-preview'};
+  try{
+    store.put('projects',{id:project,title:'BOM v7 · 双产品验收',description:'Isolated BOM acceptance fixture',
+      owner:'Project Station',category:'Review',progress:0});
+    store.saveTasks(project,template(project));
+    const seed=finance.openSharedDraft(admin,project,{requestKey:'bom-seed',reason:'Seed BOM acceptance Case',snapshot:bomScenario()},context);
+    finance.freeze(admin,project,seed.id,{requestKey:'bom-approve',reason:'Approve fixture baseline',revision:seed.revision,stateRevision:0},context);
+    const draft=finance.openSharedDraft(admin,project,{requestKey:'bom-open',reason:'Open acceptance draft'},context);
+    run={data,project,baseline:seed.id,draft:draft.id,credentials,port};
+    writeFileSync(credentials,JSON.stringify({id:'admin',password},null,2)+'\n');
+    writeFileSync(index,JSON.stringify(run,null,2)+'\n');
+  }finally{store.db.close();}
+}
+process.env.DATA_DIR=run.data;
+process.env.PORT=String(run.port);
+process.env.FINANCE_PROTOTYPE='0';
+console.log('Draft: http://127.0.0.1:'+run.port+'/projects/'+run.project+'/finance/bom?version='+run.draft+'&product=fdm20');
+console.log('Approved: http://127.0.0.1:'+run.port+'/projects/'+run.project+'/finance/bom?version='+run.baseline);
+console.log('Local login file: '+run.credentials);
+await import('../server.ts');

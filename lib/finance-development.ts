@@ -32,36 +32,44 @@ export type Coverage={provider:string;quantity:string};
 type RecoverySchedule={amount:string;earnedPeriod:string;receiptPeriod:string};
 type Recovery={method:'none'}|({method:'lump_sum'}&RecoverySchedule)|({method:'piece_price';productKey:string}&RecoverySchedule);
 export type DevelopmentCost={module:DevelopmentModule;costRef:string;title:string;group:string;category:string;role:string|null;
-  stage:'DV'|'PV'|'Certification'|null;quantity:string;components:Record<string,string>;period:string;paymentPeriod:string;
-  reference:string;allocationBasis:string;allocations:Allocation[];coverage:Coverage[];recovery:Recovery};
+  stage:'DV'|'PV'|'Certification'|null;quantity:string;components:Record<string,string>;period:string;paymentPeriod:string|null;
+  reference:string;allocationBasis:string;allocations:Allocation[];coverage:Coverage[];recovery:Recovery;committedOriginal?:string};
 type Fact={amount:string;period:string;date:string;reference:string};
 export type DevelopmentActual={costKey:string;incurred:Fact|null;payment:Fact|null;receipt:Fact|null};
-type CostRow=FinanceInput&{module:DevelopmentModule;conversion:{cost:DevelopmentCost}};
+export type DevelopmentCostRow=FinanceInput&{module:DevelopmentModule;conversion:{cost:DevelopmentCost;commitmentKey?:string}};
 type ActualRow=FinanceInput&{module:DevelopmentModule;conversion:{actual:DevelopmentActual}};
 
 const q=Decimal.from;
-const fail=(message:string):never=>invalid('Development: '+message);
+export const developmentError=(message:string):never=>invalid('Development: '+message);
+const fail=developmentError;
 const costKey=(reference:string)=>'p10:'+businessSlug(reference.toLowerCase());
 const fixed=(value:Decimal,scale=8):FixedDecimal=>({coefficient:BigInt(value.text(scale).replace('.','')).toString(),scale});
 const periodOrdinal=(s:FinanceSnapshot,key:string)=>Number(s.periods.find(item=>item.key===key)?.metadata.ordinal);
-export const developmentCosts=(s:FinanceSnapshot)=>s.inputs.filter(row=>row.metricKey==='p10.cost') as CostRow[];
+export const developmentCosts=(s:FinanceSnapshot)=>s.inputs.filter(row=>row.metricKey==='p10.cost') as DevelopmentCostRow[];
 export const developmentActuals=(s:FinanceSnapshot)=>s.inputs.filter(row=>row.metricKey==='p10.actual') as ActualRow[];
 export const uncoveredQuantity=(record:DevelopmentCost)=>q(record.quantity).sub(sum(record.coverage.map(link=>q(link.quantity))));
 export function plannedCost(record:DevelopmentCost) {
+  if(record.committedOriginal!==undefined)return q(record.committedOriginal);
   const unit=sum(Object.entries(record.components).filter(([name])=>record.module!=='engineering'||name!=='travel').map(([,value])=>q(value)));
   const travel=record.module==='engineering'?q(record.components.travel??'0'):ZERO;
   return uncoveredQuantity(record).mul(unit).add(travel);
 }
+export function developmentPaymentOutstanding(row:DevelopmentCostRow,actual?:ActualRow) {
+  const occurred=actual?.conversion.actual.incurred,paid=actual?.conversion.actual.payment;
+  const amount=occurred?q(occurred.amount):plannedCost(row.conversion.cost);
+  const currency=occurred?actual?.currency:row.currency;
+  return amount.n>0n&&(!paid||actual?.currency!==currency||amount.cmp(q(paid.amount))>0);
+}
 
-function object(value:unknown,keys:readonly string[]):Record<string,unknown> {
+export function developmentFields(value:unknown,keys:readonly string[]):Record<string,unknown> {
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!keys.includes(k)))fail('Invalid record fields.');
   return value as Record<string,unknown>;
 }
-function label(value:unknown,field:string,max=160):string {
+export function developmentLabel(value:unknown,field:string,max=160):string {
   if(typeof value!=='string'||!value.trim()||value.trim().length>max)fail('Enter '+field+'.');
   return (value as string).trim();
 }
-function number(value:unknown,field:string,scale=8):string {
+export function developmentNumber(value:unknown,field:string,scale=8):string {
   if(typeof value!=='string'||!/^\d{1,10}(?:\.\d{1,8})?$/.test(value)||((value as string).split('.')[1]?.length??0)>scale)fail('Enter a valid '+field+'.');
   const digits=(value as string).split('.')[1]?.length??0;
   return q(value as string).text(digits);
@@ -70,10 +78,21 @@ function list(value:unknown,limit:number,min:number,field:string):unknown[] {
   if(!Array.isArray(value)||value.length<min||value.length>limit)fail('Enter '+min+' to '+limit+' '+field+'.');
   return value as unknown[];
 }
-function periodKey(s:FinanceSnapshot,value:unknown) {
+export function developmentPeriod(s:FinanceSnapshot,value:unknown) {
   const key=financeKey(value);
   if(!s.periods.some(item=>item.key===key))fail('Use a period in this version.');
   return key;
+}
+const object=developmentFields,label=developmentLabel,number=developmentNumber,periodKey=developmentPeriod;
+
+export function developmentAllocations(s:FinanceSnapshot,raw:unknown) {
+  const allocations=list(raw,12,1,'product allocations').map(raw=>{
+    const item=object(raw,['productKey','share']),productKey=financeKey(item.productKey),share=number(item.share,'allocation share');
+    if(q(share).n<=0n||!s.products.some(product=>product.key===productKey&&product.metadata.active!==false))fail('Allocate to an active product with a positive share.');
+    return {productKey,share:q(share).text(8)};
+  }).sort((a,b)=>a.productKey.localeCompare(b.productKey));
+  if(new Set(allocations.map(a=>a.productKey)).size!==allocations.length||sum(allocations.map(a=>q(a.share))).cmp(ONE)!==0)fail('Unique product allocation shares must add to 1.');
+  return allocations;
 }
 function parseQuantity(value:unknown,module:DevelopmentModule,category:string) {
   return number(value,'quantity or hours',module==='engineering'||category==='internal_test'?8:0);
@@ -87,12 +106,7 @@ function parseCost(s:FinanceSnapshot,module:DevelopmentModule,ref:string,raw:unk
   const role=module==='engineering'?label(record.role,'role'):null;
   const components=Object.fromEntries(Object.entries(object(record.components,developmentComponents[module])).map(([k,v])=>[k,number(v,k)]));
   if(!Object.keys(components).length)fail('Enter at least one cost component.');
-  const allocations=list(record.allocations,12,1,'product allocations').map(raw=>{
-    const item=object(raw,['productKey','share']),productKey=financeKey(item.productKey),share=number(item.share,'allocation share');
-    if(q(share).n<=0n||!s.products.some(product=>product.key===productKey&&product.metadata.active!==false))fail('Allocate to an active product with a positive share.');
-    return {productKey,share:q(share).text(8)};
-  }).sort((a,b)=>a.productKey.localeCompare(b.productKey));
-  if(new Set(allocations.map(a=>a.productKey)).size!==allocations.length||sum(allocations.map(a=>q(a.share))).cmp(ONE)!==0)fail('Unique product allocation shares must add to 1.');
+  const allocations=developmentAllocations(s,record.allocations);
   const coverage=list(record.coverage,15,0,'coverage links').map(raw=>{
     const item=object(raw,['provider','quantity']),quantity=parseQuantity(item.quantity,module,category);
     if(q(quantity).n<=0n)fail('Enter a positive covered quantity.');
@@ -133,8 +147,9 @@ export function validateDevelopmentLinks(s:FinanceSnapshot) {
   }
   for(const {conversion:{actual}} of developmentActuals(s)){
     const cost=byKey.get(actual.costKey)!;
-    if(actual.incurred&&q(actual.incurred.amount).n>0n&&uncoveredQuantity(cost).n===0n||
-      actual.payment&&q(actual.payment.amount).n>0n&&uncoveredQuantity(cost).n===0n)fail('Record actual cost for fully covered work on the paying package.');
+    const covered=uncoveredQuantity(cost).n===0n&&(cost.committedOriginal===undefined||plannedCost(cost).n===0n);
+    if(covered&&(actual.incurred&&q(actual.incurred.amount).n>0n||actual.payment&&q(actual.payment.amount).n>0n))
+      fail('Record actual cost for fully covered work on the paying package.');
     if(actual.receipt&&cost.recovery.method==='none')fail('Record an agreed customer recovery before entering a receipt.');
   }
 }
@@ -152,6 +167,7 @@ export function applyDevelopmentChange(s:FinanceSnapshot,raw:unknown,selected:st
     const existing=rows.find(row=>row.key===key);
     if(action==='new'&&existing)fail('This cost / commitment reference is already recorded. Open its source row.');
     if(action==='edit'&&(!existing||existing.module!==module||existing.key!==change.key))fail('Use the original cost identity and page.');
+    if(existing?.conversion.commitmentKey)fail('Edit this forecast through its commitment.');
     if(action==='edit'&&developmentActuals(s).some(row=>row.conversion.actual.costKey===key))fail('Correct the actual source after execution has been recorded.');
     previous=existing;
     currency=sourceFinanceCurrency(s,change.currency,existing?.currency??developmentCurrency(s));
@@ -163,6 +179,7 @@ export function applyDevelopmentChange(s:FinanceSnapshot,raw:unknown,selected:st
     cost=existing.conversion.cost;previous=existing;
     currency=sourceFinanceCurrency(s,existing.currency,developmentCurrency(s));
     if(action==='quantity'){
+      if(existing.conversion.commitmentKey)fail('Edit this forecast through its commitment.');
       if(developmentActuals(s).some(row=>row.conversion.actual.costKey===key))fail('Correct the actual source after execution has been recorded.');
       cost={...cost,quantity:parseQuantity(change.quantity,cost.module,cost.category)};
     } else if(action==='actual'){
@@ -185,6 +202,13 @@ export function applyDevelopmentChange(s:FinanceSnapshot,raw:unknown,selected:st
   if(!selected.includes(cost.period))fail('The cost occurrence period is outside the preview range.');
   if(seen.has(key))fail('A cost or actual record may only be changed once per preview.');
   seen.add(key);
+  const row=writeDevelopmentRecord(s,key,currency,cost,actual);
+  return {collection:'development',key,metricKey:row.metricKey,sourceKey:row.sourceKey,period:row.periodKey,productKey:row.productKey,
+    productKeys:cost.allocations.map(item=>item.productKey),unit:currency,currency,before:previous?.value??null,after:row.value,
+    afterLabel:cost.title+' · '+valueText(row.value)};
+}
+
+export function writeDevelopmentRecord(s:FinanceSnapshot,key:string,currency:string,cost:DevelopmentCost,actual?:DevelopmentActual,commitmentKey?:string) {
   const sourceKey=key+':source',observation=actual?'measured':'budget',sourceFact=actual?.incurred??actual?.payment??actual?.receipt;
   const period=sourceFact?.period??cost.period,date=sourceFact?.date??s.asOf;
   const reference=sourceFact?.reference??cost.reference;
@@ -195,11 +219,11 @@ export function applyDevelopmentChange(s:FinanceSnapshot,raw:unknown,selected:st
     observation:observation as 'measured'|'budget',mappingStatus:'mapped',originalCurrency:currency,originalUnit:currency,originalPeriod:period,
     effectiveFrom:date,effectiveTo:null,metadata:{costRef:cost.costRef}};
   const row:FinanceInput={key,module:cost.module,metricKey:actual?'p10.actual':'p10.cost',productKey,marketKey:null,lineKey:null,periodKey:period,
-    sourceKey,value,valueKind:'money',unit:currency,currency,effectiveFrom:date,effectiveTo:null,conversion:actual?{actual}:{cost}};
+    sourceKey,value,valueKind:'money',unit:currency,currency,effectiveFrom:date,effectiveTo:null,
+    conversion:actual?{actual}:commitmentKey?{cost,commitmentKey}:{cost}};
   s.sources=s.sources.filter(item=>item.key!==sourceKey).concat(source);
   s.inputs=s.inputs.filter(item=>item.key!==key).concat(row);
-  return {collection:'development',key,metricKey:row.metricKey,sourceKey,period,productKey,productKeys:cost.allocations.map(item=>item.productKey),
-    unit:currency,currency,before:previous?.value??null,after:value,afterLabel:cost.title+' · '+valueText(value)};
+  return row;
 }
 
 const valueText=(value:FixedDecimal)=>Decimal.from(value).text(value.scale);

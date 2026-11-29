@@ -34,11 +34,18 @@ async function next(page,name,choice){
   },{name,choice});
 }
 async function preview(page,value){
-  await page.locator('#fin-impact-form input[name=value]').fill(value);
-  const watch=page.waitForResponse(result=>new URL(result.url()).pathname.endsWith('/preview')&&result.request().method()==='POST');
-  await page.getByRole('button',{name:'Preview Change'}).click();
+  const edit=page.locator('#fin-edit');
+  if(await edit.textContent()==='Edit project finance')await edit.click();
+  await page.locator('#fin-filter-market').selectOption('eu');
+  const grid=page.locator('#fin-commercial-grid');
+  await grid.getByRole('button',{name:/Europe.*Original quote/}).click();
+  const dialog=grid.locator('.fin-commercial-cell');
+  await dialog.locator('[name=sales_price]').fill(value);
+  const watch=page.waitForResponse(result=>new URL(result.url()).pathname.endsWith('/preview')&&result.request().method()==='POST'&&
+    result.request().postDataJSON().reason==='Preview commercial forecast');
+  await dialog.getByRole('button',{name:'Apply to table'}).click();
   const response=await watch;assert.equal(response.status(),200,await response.text());
-  await page.getByText('Preview ready.',{exact:false}).waitFor();
+  await grid.getByRole('status').filter({hasText:'Preview · Unsaved'}).waitFor();
   return response.json();
 }
 
@@ -60,27 +67,28 @@ try{
   check('Year 0 cutoff solves using the supplied cash series',await panel(page,'Period values').locator('tbody tr').count()===1);
   await next(page,'cutoff','year-1');
 
-  await page.getByRole('link',{name:'Dashboard',exact:true}).click();
+  await page.locator('#fin-dashboard').click();
   await page.locator('#metric-revenue').click();
-  await page.getByRole('link',{name:'Selling price',exact:true}).click();
   const cancelled=await preview(page,'22');
   check('Single selling price preview shows +2,000 profit and +1,818.18 NPV',cancelled.comparison.metrics.operating_profit.delta.displayValue==='2000.00'&&
     cancelled.comparison.metrics.npv.delta.displayValue==='1818.18'&&cancelled.persisted===false);
   page.once('dialog',dialog=>dialog.accept());
-  await page.getByRole('link',{name:'Version Comparison',exact:true}).click();
+  await page.locator('#fin-dashboard').click();
+  await page.locator('#dashboard-compare').click();
   await chart(page).waitFor();
   check('Discarding the candidate leaves saved comparison at zero',(await change(page,'NPV').innerText()).includes('0.00 CNY'));
 
-  await page.getByRole('link',{name:'Dashboard',exact:true}).click();
+  await page.locator('#fin-dashboard').click();
   await page.locator('#metric-revenue').click();
-  await page.getByRole('link',{name:'Selling price',exact:true}).click();
   const accepted=await preview(page,'22');
   const watchSave=page.waitForResponse(result=>result.request().method()==='PUT'&&result.url().includes('/finance/versions/'));
-  await page.getByRole('button',{name:'Save Draft'}).click();
+  await page.getByRole('button',{name:'Save draft',exact:true}).click();
   const response=await watchSave;assert.equal(response.status(),200,await response.text());
   const receipt=await response.json();
+  await page.locator('#fin-commercial-grid').getByRole('status').filter({hasText:'Saved · Revision'}).waitFor();
   check('Saved revision matches the preview calculation digest',receipt.calculationSha256===accepted.calculationSha256);
-  await page.getByRole('link',{name:'Version Comparison',exact:true}).click();
+  await page.locator('#fin-dashboard').click();
+  await page.locator('#dashboard-compare').click();
   await page.getByRole('heading',{name:'Operating Profit Bridge',exact:true}).waitFor();
   const profit=panel(page,'Operating Profit Bridge'),npv=panel(page,'NPV Bridge');
   await profit.locator('summary').filter({hasText:'Selling price / annual reduction'}).click();

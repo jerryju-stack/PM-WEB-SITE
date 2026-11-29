@@ -14,51 +14,17 @@ const table=(label:string,fields:string[],rows:string,scrollClass='')=>'<div cla
 const panel=(title:string,body:string)=>'<section class="fin-panel fin-business-overview"><h2>'+html(title)+'</h2>'+body+'</section>';
 
 type CommercialData=NonNullable<Workspace['commercial']>;
-type SalesYear=Pick<CommercialData['products'][number]['years'][number],'volume'|'unitPrice'|'revenue'>;
-type SalesSeries={product:string;market:string|null;label:string;years:(SalesYear|undefined)[]};
 export type CommercialView='products'|'markets'|'quotes'|'inputs';
 
-export function commercialOverview(data:CommercialData,product:string,market:string,period:string,view:CommercialView,
-  productLabel:(key:string)=>string,marketLabel:(key:string|null)=>string,link:Link) {
-  const variants=data.markets.filter(row=>(!product||row.product===product)&&(!market||row.market===market));
-  if(view==='quotes'){
-    const production=new Set(data.periods.map(item=>item.key));
-    const rows=variants.filter(row=>period?row.period===period:production.has(row.period));
-    return {summary:'',body:panel('Market assumptions and quotes',rows.length?
-      '<p class="fin-muted">Select an original quote to see its source and available price-change actions.</p>'+
-      '<div class="fin-market-quotes">'+table('Market prices and volume',['Market','Volume (pcs)','Original quote / piece','Forecast sales','Product','Period','Vehicle demand','Configuration','Units per vehicle'],rows.map(row=>{
-        const price=row.originalPrice===null?'—':new Intl.NumberFormat('en',{minimumFractionDigits:2,maximumFractionDigits:6}).format(Number(row.originalPrice))+' '+row.originalCurrency;
-        const quote=row.quoteKey?financeUrl(link(row.quoteKey,{product:row.product,market:row.market,period:row.period,salesView:'quotes'}),price,'commercial-quote-'+row.quoteKey):html(price);
-        return '<tr><th scope="row">'+html(marketLabel(row.market))+'</th>'+cell(format(row.volume))+'<td>'+quote+'</td>'+
-          cell(row.revenue===null?'—':format(row.revenue,2)+' '+data.currency)+cell(productLabel(row.product??''))+cell(row.periodLabel)+
-          cell(format(row.demand))+cell(row.configuration===null?'—':format(row.configuration,2)+'%')+cell(format(row.units,2))+'</tr>';
-      }).join(''))+'</div>':'<p class="fin-muted">No market quotes are recorded for this selection.</p>')};
-  }
-
+export function commercialSummary(data:CommercialData,product:string,market:string,period:string) {
   const periods=data.periods.filter(item=>!period||item.key===period);
-  const series:SalesSeries[]=[];
-  if(view==='markets'||market){
-    const grouped=new Map<string,typeof variants>();
-    for(const row of variants){
-      if(!row.product||!periods.some(item=>item.key===row.period))continue;
-      const key=JSON.stringify([row.product,row.market]);
-      const group=grouped.get(key)??[];
-      group.push(row);grouped.set(key,group);
-    }
-    for(const rows of grouped.values()){
-      const first=rows[0],productKey=first.product!;
-      series.push({product:productKey,market:first.market,label:productLabel(productKey)+' · '+marketLabel(first.market),
-        years:periods.map(item=>rows.find(row=>row.period===item.key))});
-    }
-  }else{
-    for(const row of data.products.filter(item=>!product||item.key===product)){
-      series.push({product:row.key,market:null,label:row.label,years:periods.map(item=>row.years.find(year=>year.period===item.key))});
-    }
-  }
-  const allYears=series.flatMap(row=>row.years);
-  if(!allYears.length)return {summary:'',body:panel('Volume and selling price by year','<p class="fin-muted">No production forecast is available for this selection.</p>')};
-  // Use the product forecast for project totals in both layouts. A selected market uses its own figures.
-  const summaryYears=market?allYears:data.products.filter(row=>!product||row.key===product).flatMap(row=>row.years.filter(year=>!period||year.period===period));
+  if(!periods.length)return '';
+  const summaryYears=data.products.filter(row=>!product||row.key===product).flatMap(row=>{
+    if(!market)return row.years.filter(year=>!period||year.period===period);
+    const matching=data.markets.filter(item=>item.product===row.key&&item.market===market);
+    return matching.length?periods.map(p=>matching.find(item=>item.period===p.key)):[];
+  });
+  if(!summaryYears.length)return '';
   const total=(field:'volume'|'revenue')=>summaryYears.length&&summaryYears.every(row=>row?.[field]!=null)?
     summaryYears.reduce((sum,row)=>sum+Number(row![field]),0):null;
   const volume=total('volume'),sales=total('revenue'),span=periods.length===1?periods[0].label:periods[0].label+'–'+periods[periods.length-1].label;
@@ -69,26 +35,9 @@ export function commercialOverview(data:CommercialData,product:string,market:str
     ['Weighted selling price',amount(volume&&sales!==null?sales/volume:null,2),data.currency+' / piece'],
     ['Forecast period',span,periods.length+' production '+(periods.length===1?'period':'periods')]
   ];
-  const summary='<div class="fin-metrics fin-overview-metrics" aria-label="Commercial forecast summary">'+cards.map(([name,value,unit])=>
+  return '<div class="fin-metrics fin-overview-metrics" aria-label="Commercial forecast summary">'+cards.map(([name,value,unit])=>
     '<section class="fin-metric"><div class="fin-metric-label">'+html(name)+'</div><div class="fin-summary-value"><strong class="fin-value">'+html(value)+
     '</strong></div><small class="fin-value-unit">'+html(unit)+'</small></section>').join('')+'</div>';
-  const marketSeries=view==='markets'||!!market;
-  const rows=series.map(row=>'<tbody>'+(['volume','unitPrice'] as const).map(metric=>{
-    const units=metric==='volume',label=units?'Volume (pcs)':marketSeries?'Market price':'Weighted price';
-    return '<tr>'+(units?'<th class="fin-annual-product" scope="rowgroup" rowspan="2">'+html(row.label)+'</th>':'')+
-      '<th scope="row">'+label+'</th>'+row.years.map((year,index)=>{
-        const value=year?.[metric];if(value==null)return cell('—');
-        const p=periods[index],selectedMarket=view==='markets'?row.market:null,amount=format(value,units?0:2);
-        const href=link('',{product:row.product,period:p.key,market:selectedMarket,salesView:'quotes',part:null,rows:null});
-        const id=['commercial',metric,row.product,...(view==='markets'?[row.market]:[]),p.key].join('-');
-        return '<td><a class="fin-link fin-annual-link" data-finance-nav id="'+html(id)+'" href="'+html(href)+'" aria-label="'+
-          html(row.label+' · '+p.label+' · '+label+' '+amount+' · View market quotes')+'">'+html(amount)+'</a></td>';
-      }).join('')+'</tr>';
-  }).join('')+'</tbody>').join('');
-  return {summary,body:panel('Volume and selling price by year','<p class="fin-muted">Prices in '+html(data.currency)+' per piece. Select a figure to open its market quotes.</p>'+
-    '<div class="fin-table-scroll fin-annual-scroll" tabindex="0" role="region" aria-label="Annual volume and selling prices">'+
-    '<table class="fin-annual-table"><thead><tr>'+head([marketSeries?'Product / market':'Product','Metric',...periods.map(item=>item.label)])+
-    '</tr></thead>'+rows+'</table></div>')};
 }
 
 export type PurchasingView='markets'|'parts'|'annual'|'inputs';
@@ -195,7 +144,8 @@ export function purchasingOverview(inputs:Input[],scope:PurchasingScope,marketLa
       const target=quote??quantity;
       const name=row.name||row.part,details=target?financeUrl(link(target.key,{bomView:'parts',product:first.productKey,market:first.marketKey,period:first.periodKey}),
         name,'procurement-'+first.key):html(name);
-      return '<tr><th scope="row">'+details+(row.name&&row.name!==row.part?'<small class="fin-state">'+html(row.part)+'</small>':'')+
+      const keys=[quote,quantity,adjustment,tooling].flatMap(input=>input?[input.key]:[]);
+      return '<tr><th scope="row" data-case-records="'+html(JSON.stringify(keys))+'">'+details+(row.name&&row.name!==row.part?'<small class="fin-state">'+html(row.part)+'</small>':'')+
         (!market?'<small class="fin-state">'+html(marketLabel(first.marketKey))+'</small>':'')+'</th>'+
         cell(row.supplier||'Not provided')+cell(format(decimal(quantity),4))+cell(recorded(quote,4))+cell(recorded(adjustment,4))+
         '<td>'+html(money(row.landed))+(quote&&row.landed===null?'<small class="fin-state">Check quantity, adjustment and FX</small>':'')+

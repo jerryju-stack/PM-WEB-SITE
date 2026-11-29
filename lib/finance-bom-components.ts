@@ -2,12 +2,14 @@ import {readFileSync} from 'node:fs';
 import type {Store} from './database.ts';
 import type {FinanceSnapshot} from './finance-contracts.ts';
 import {CqaWorkbook} from './finance-cqa.ts';
-import {hasReviewedTemplate,reviewedFinanceAttachment,reviewedTemplateSha} from './finance-cqa-attachments.ts';
+import {hasReviewedTemplate,reviewedAttachmentFiles,reviewedFinanceAttachment,reviewedTemplateSha} from './finance-cqa-attachments.ts';
 
 type Component={product:string;market:string;part:string;name:string;quantity:string;sheet:string;row:number;supplier:string};
 type BomMapping={product:string;sheet:string;landedLines:string;landedTotal:string;toolingTotal:string;volumeMarket:string};
 // The reviewed template uses the P01 market mapping. Match bytes before interpreting its columns.
 const extractSha='183a66e76ba65405ad936af0130376213c316a7eefdae5d7e8ba1009708fc7cb';
+const evidenceHashes=[extractSha,reviewedTemplateSha] as const;
+export const bomEvidenceFiles=(store:Store,project:string)=>[...reviewedAttachmentFiles(store,project,evidenceHashes)];
 let cached:{path:string;modified:number;changed:number;sha:string;rows:Component[]}|undefined;
 let mapping:Record<string,BomMapping>|undefined;
 const marketMapping=():Record<string,BomMapping>=>mapping??=JSON.parse(readFileSync(new URL('../docs/validation/project-finance/P01/source-matrix.json',import.meta.url),'utf8')).marketBoms;
@@ -59,7 +61,7 @@ function workbookComponents(bytes:Buffer){
 
 export function sourceBomComponents(store:Store,project:string,snapshot:FinanceSnapshot,period:string|undefined):Component[] {
   if(!reviewedBom(snapshot,period))return [];
-  const attachment=reviewedFinanceAttachment(store,project,[extractSha,reviewedTemplateSha],cached);
+  const attachment=reviewedFinanceAttachment(store,project,evidenceHashes,cached);
   if(!attachment)return [];
   if(attachment.bytes){
     const {path,modified,changed,bytes,sha}=attachment;

@@ -1,6 +1,7 @@
 import type {CalculationBuilder,CalculationOutput,Value} from './finance-calculation-types.ts';
 import {archived,businessGroups,businessInputs,businessPart,businessSlug,businessValue,isBusiness} from './finance-business.ts';
-import type {BusinessField} from './finance-business.ts';
+import type {BusinessField,BusinessInput} from './finance-business.ts';
+import {sharedDemandMetric} from './finance-contracts.ts';
 import {Decimal,ONE,ZERO,sum} from './finance-decimal.ts';
 
 type Rows=ReturnType<typeof businessInputs>;
@@ -18,14 +19,17 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
   const snapshot=builder.snapshot,isArchive=archived(snapshot),stored=snapshot.inputs.filter(isBusiness);
   if(!stored.length&&!isArchive)return null;
   const persisted=new Set(stored.map(row=>row.key));
+  const sharedDemands=new Map(snapshot.inputs.filter(row=>row.metricKey===sharedDemandMetric).map(row=>[row.key,row]));
+  const closedYears=new Set(snapshot.periods.filter(p=>p.metadata.salesForecastClosed===true).map(p=>p.key));
   const touchedProducts=new Set(stored.map(row=>row.productKey));
   const byProductPeriod=new Map<string,Rows>();
-  for(const row of businessInputs(snapshot).filter(row=>isArchive||touchedProducts.has(row.productKey))){
+  for(const row of businessInputs(snapshot).filter(row=>row.conversion.businessField!=='tooling'&&(isArchive||touchedProducts.has(row.productKey)))){
     const key=row.productKey+':'+row.periodKey;
     const existing=byProductPeriod.get(key);
     if(existing)existing.push(row);else byProductPeriod.set(key,[row]);
   }
-  const lastQuote=new Map<string,{candidate:Value;original:Decimal;edited:boolean}>();
+  const lastQuote=new Map<string,{candidate:Value;original:Decimal;edited:boolean;future?:BusinessInput}>();
+  const carried=new Map<string,Map<string,{group:string;rate:BusinessInput}>>();
   const base=isArchive?'CNY':snapshot.currency;
   function defaultAmount(name:string,period:string):Value {
     const id='business:missing:'+name+':'+period;
@@ -36,7 +40,8 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
     const available=byProductPeriod.get(product+':'+period)??[];
     const groups=businessGroups(available);
     const changed=available.filter(row=>persisted.has(row.key));
-    if(!available.length)return null;
+    const future=carried.get(product)??new Map<string,{group:string;rate:BusinessInput}>();
+    if(!available.length&&!future.size)return null;
     const get=(rows:Rows,key:BusinessField)=>{const row=field(rows,key);return row?businessValue(builder,row):defaultAmount(product+':'+key,period);};
     const moneyUnit={unit:base+'/piece',currency:base,...(isArchive?{basis:'cqa_full'}:{})};
     const countUnit={unit:'pieces',currency:null,...(isArchive?{basis:'cqa_full'}:{})};
@@ -44,13 +49,26 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
     const quotes:Array<{market:string|null;slot:number;volume:Value;quote:Value}>=[];
     const volumeChanged=changed.some(row=>['vehicles','configuration','units_per_vehicle'].includes(row.conversion.businessField));
     let priceChanged=false;
+    const actualMarkets=new Set(sales.map(([,rows])=>String(rows[0].marketKey)));
+    for(const [tag,{group,rate}] of future) {
+      if(actualMarkets.has(tag))continue;
+      const previous=lastQuote.get(group)!;
+      const quote=define('market_quote_'+tag,[previous.candidate,businessValue(builder,rate)],([prior,cut])=>prior.mul(ONE.sub(cut)),
+        {...moneyUnit,formula:'Previous effective quote × (1 − annual reduction)'});
+      define('market_price_'+tag,[quote],([price])=>price,moneyUnit);
+      lastQuote.set(group,{...previous,candidate:quote});
+    }
     for(const [group,rows] of sales) {
       const tag=String(rows[0].marketKey),priceRow=field(rows,'sales_price'),reduction=field(rows,'annual_reduction');
       const previous=lastQuote.get(group),editedPrice=!!priceRow&&persisted.has(priceRow.key),editedReduction=!!reduction&&persisted.has(reduction.key);
       const edited=editedPrice||editedReduction||!!previous?.edited;
       priceChanged||=edited;
       let quote:Value;
-      if(editedPrice||!previous||isArchive&&!edited)quote=get(rows,'sales_price');
+      const forward=field(rows,'future_annual_reduction')??(!priceRow&&!reduction?previous?.future:undefined);
+      if(!isArchive&&!priceRow&&!reduction&&previous?.future){
+        quote=define('market_quote_'+tag,[previous.candidate,businessValue(builder,previous.future)],([prior,rate])=>prior.mul(ONE.sub(rate)),
+          {...moneyUnit,formula:'Previous effective quote × (1 − annual reduction)'});
+      }else if(editedPrice||!previous||isArchive&&!edited)quote=get(rows,'sales_price');
       else {
         const reductionValue=editedReduction||!isArchive?get(rows,'annual_reduction'):null;
         const original=priceRow?.conversion.origin?Decimal.from(priceRow.conversion.origin):ZERO;
@@ -64,16 +82,22 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
         // A stored native quote is a fixed price for that period. A reduction applies only when a period has no price.
         quote=get(rows,'sales_price');
       }
-      lastQuote.set(group,{candidate:quote,original:priceRow?.conversion.origin?Decimal.from(priceRow.conversion.origin):ZERO,edited});
-      const volume=define('market_volume_'+tag,[get(rows,'vehicles'),get(rows,'configuration'),get(rows,'units_per_vehicle')],
+      if(forward)future.set(tag,{group,rate:forward});else future.delete(tag);
+      lastQuote.set(group,{candidate:quote,original:priceRow?.conversion.origin?Decimal.from(priceRow.conversion.origin):ZERO,edited,future:forward});
+      const demand=sharedDemands.get(String(field(rows,'configuration')?.conversion.sharedDemandKey));
+      const volume=closedYears.has(period)?define('market_volume_'+tag,[],()=>ZERO,{...countUnit,formula:'Sales forecast year closed'}):
+        field(rows,'planned_volume')?define('market_volume_'+tag,[get(rows,'planned_volume')],([pieces])=>pieces,
+          {...countUnit,formula:'Entered forecast volume in pieces'}):
+        define('market_volume_'+tag,[demand?businessValue(builder,demand):get(rows,'vehicles'),get(rows,'configuration'),get(rows,'units_per_vehicle')],
           ([demand,configuration,units])=>demand.mul(configuration).mul(units),
-          {...countUnit,formula:'Vehicle demand × configuration rate × units per vehicle'});
+           {...countUnit,formula:(demand?'Shared vehicle demand':'Vehicle demand')+' × configuration rate × units per vehicle'});
       define('market_price_'+tag,[quote],([price])=>price,moneyUnit);
       const effectiveQuote=volume.q?.n===0n?define('inactive_market_quote_'+tag,[volume],()=>ZERO,moneyUnit):quote;
       define('market_revenue_'+tag,[volume,effectiveQuote],([pieces,price])=>pieces.mul(price),
         {unit:base,currency:base,formula:'Forecast market pieces × effective selling price'});
       quotes.push({market:rows[0].marketKey,slot:Number(rows[0].conversion.marketSlot??0),volume,quote:effectiveQuote});
     }
+    if(future.size)carried.set(product,future);else carried.delete(product);
     const vehicleVolume=quotes.map(row=>row.volume);
     const volume=!isArchive&&sales.length
       ?define('volume',vehicleVolume,values=>decimal(sum(values).text(0)),countUnit)

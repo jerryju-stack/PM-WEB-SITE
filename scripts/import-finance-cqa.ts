@@ -14,9 +14,9 @@ const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 export function resolveCqaSource(matrix:any,explicit?:string) {
   const configured=process.env.CQA_SAMPLE_XLSX||explicit;
   const hash=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex');
-  if(!configured)throw Error('Select an authorized CQA workbook with --source or CQA_SAMPLE_XLSX');
-  if(hash(configured)!==matrix.sample.sha256)throw Error('Configured CQA source differs from approved P01 fingerprint');
-  return resolve(configured);
+  if(configured){if(hash(configured)!==matrix.sample.sha256)throw Error('Configured CQA source differs from approved P01 fingerprint');return resolve(configured);}
+  const paths=execFileSync('rg',['--files','-0','-g','*20170420_CQA WIN.xlsx','F:/work/PM work'],{encoding:'utf8'}).split('\0').filter(Boolean).sort();
+  const selected=paths.find(path=>hash(path)===matrix.sample.sha256);if(!selected)throw Error('Approved CQA source not found; set CQA_SAMPLE_XLSX');return resolve(selected);
 }
 export function pythonExecutable() {
   if(process.env.CQA_PYTHON)return process.env.CQA_PYTHON;

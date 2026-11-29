@@ -62,7 +62,40 @@ export class CqaWorkbook {
   cells(name:string):Map<string,CqaCell> {
     if(this.cache.has(name))return this.cache.get(name)!;
     const sheet=this.sheets.find(s=>s.name===name);if(!sheet)invalid('Missing CQA sheet: '+name);
-    const all=array(this.xml(sheet!.path).worksheet.sheetData?.row).flatMap(r=>array(r.c)),anchors=new Map<string,any>();
+    const cells=this.normalizeCells(array(this.xml(sheet!.path).worksheet.sheetData?.row).flatMap(r=>array(r.c)));
+    this.cache.set(name,cells);return cells;
+  }
+  /** Read a handful of known worksheet addresses without expanding every cell's formula. */
+  selectedCells(name:string,addresses:readonly string[]):Map<string,CqaCell> {
+    const wanted=new Set(addresses),select=(cells:Map<string,CqaCell>)=>new Map([...wanted].flatMap(address=>{
+      const cell=cells.get(address);
+      return cell?[[address,cell] as const]:[];
+    }));
+    const readFull=()=>select(this.cells(name));
+    if(this.cache.has(name))return readFull();
+    const sheet=this.sheets.find(s=>s.name===name);
+    const rows=new Set(addresses.map(address=>/^\$?[A-Z]+\$?(\d+)$/.exec(address)?.[1]));
+    if(!sheet||rows.has(undefined))return readFull();
+    // Excel's worksheet rows are flat. Rich XML and shared anchors outside the excerpt use the full reader.
+    const xml=strFromU8(this.parts[sheet.path]);
+    if(/<!/.test(xml))return readFull();
+    const sheetData=/<sheetData(?:\s[^>]*)?>([\s\S]*?)<\/sheetData>/.exec(xml)?.[1];
+    if(sheetData===undefined)return readFull();
+    const rowPattern=/<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g;
+    const snippets:string[]=[];
+    for(const match of sheetData.matchAll(rowPattern)){
+      const row=/\sr="(\d+)"/.exec(match[0].slice(0,match[0].indexOf('>')))?.[1];
+      if(rows.has(row))snippets.push(match[0]);
+    }
+    if(snippets.length!==rows.size)return readFull();
+    const raw=array(this.parser.parse('<sheetData>'+snippets.join('')+'</sheetData>').sheetData.row).flatMap(r=>array(r.c));
+    const excerpt=select(this.normalizeCells(raw));
+    if(excerpt.size!==wanted.size||[...excerpt.values()].some(cell=>cell.formulaAttributes.t==='shared'&&!cell.rawFormula&&!cell.sharedAnchor))
+      return readFull();
+    return excerpt;
+  }
+  private normalizeCells(all:any[]):Map<string,CqaCell> {
+    const anchors=new Map<string,any>();
     for(const c of all)if(c.f&&typeof c.f==='object'&&text(c.f))anchors.set(c.f['@_si'],c);
     const cells=new Map<string,CqaCell>();
     for(const c of all) {
@@ -71,7 +104,7 @@ export class CqaWorkbook {
       cells.set(c['@_r'],{address:c['@_r'],type,raw,value: value??null,rawFormula:f===undefined?null:text(f),formula,formulaAttributes:f&&typeof f==='object'?Object.fromEntries(Object.entries(f).filter(([k])=>k.startsWith('@_')).map(([k,v])=>[k.slice(2),String(v)])):{},
         sharedAnchor:anchor?.['@_r']??null,state:type==='e'?'error':formula!==null&&(raw===null||raw==='')?'missing_cache':value===null||value.trim()===''?'blank':type==='n'?'number':'text'});
     }
-    this.cache.set(name,cells);return cells;
+    return cells;
   }
   cell(sheet:string,address:string):CqaCell {return this.cells(sheet).get(address)??{address,type:'n',raw:null,value:null,rawFormula:null,formula:null,formulaAttributes:{},sharedAnchor:null,state:'blank'};}
 }

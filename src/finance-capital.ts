@@ -6,9 +6,15 @@ import type {capitalWorkspace} from '../lib/finance-capital-workspace.ts';
 import {currencyOptions} from '/finance-fx.js';
 
 type Workspace=ReturnType<typeof capitalWorkspace>;
+type AssetEditorData=Pick<Workspace,'rows'|'assets'|'currency'|'currencies'|'estimateDetails'|'lines'|'quoteOptions'|'toolingQuotes'>;
 type Option={key:string;label:string};
 type Link=(module:string,key?:string,filters?:Record<string,string|null>)=>string;
 type Rights={investment:boolean;returns:boolean};
+export type ManufacturingItem={line:string;station:string;kind:'line'|'in_house_tooling'|'fixture'|'station'};
+export function manufacturingAssetFor(assets:Workspace['assets'],item:ManufacturingItem){
+  return assets.find(({record})=>record.lineId===item.line&&(item.kind==='line'||item.kind==='in_house_tooling'?
+    record.category===item.kind:record.stationItem?.station===item.station&&record.stationItem.kind===item.kind));
+}
 const assetLabels={equipment:'Equipment',line:'Production line',in_house_tooling:'In-house tooling',supplier_tooling:'Supplier tooling'};
 const eventLabels={payment:'Payment',receipt:'One-time recovery',salvage:'Residual receipt',piece_receipt:'Piece-price receipt'};
 const lifecycle=['capital_gross','capital_allocated','capital_new','capital_payments','capital_receipts','capital_net','capital_agreed','capital_salvage'];
@@ -170,7 +176,7 @@ function equipmentDetails(data:Workspace,source:string,link:Link,periods:Option[
     financeUrl(link('returns'),'Project Returns','fin-capital-returns')+'</div></section>';
   if(estimate){
     const r=estimate.record;
-    const book=edit&&Number(estimate.unidentified)>0?
+    const book=edit&&r.category!=='line'&&r.category!=='in_house_tooling'&&Number(estimate.unidentified)>0?
       itemLink('book-estimate-'+estimate.key,'Register an asset against this quote','fin-book-estimate'):'';
     return '<section class="fin-panel"><h2>'+html(r.title)+'</h2><dl class="fin-capital-source">'+
       term('Source',r.reference)+term('Class',assetLabels[r.category])+term('Product',optionLabel(products,r.productKey))+
@@ -235,7 +241,7 @@ function assetDetail(row:Workspace['assets'][number],data:Workspace,link:Link,pe
     term('Order / service',period(a.orderPeriod)+' / '+period(a.servicePeriod))+term('Depreciation','Straight-line · '+a.life+' years from service')+
     term('Supplier',a.supplier??data.toolingQuotes.find(item=>item.asset===row.key)?.supplier??'Not provided')+
     term('Asset quantity',a.quantity===undefined?'Not provided':String(a.quantity))+
-    term('Original gross cost',row.originalAmount===null?'Unavailable':row.originalAmount+' '+row.sourceCurrency)+
+    term(a.actualInvestment?'Actual manufacturing investment':'Original gross cost',row.originalAmount===null?'Unavailable':row.originalAmount+' '+row.sourceCurrency)+
     term('Reporting amount',money(row.amount,data))+term('Allocated amount',money(row.allocated,data))+
     (row.selectedAllocation===null?'':term('Selected product allocation',money(row.selectedAllocation,data)))+
     term('Exchange rate',row.exchangeRate===null?'Unavailable':'1 '+row.sourceCurrency+' = '+row.exchangeRate+' '+data.currency)+
@@ -245,8 +251,8 @@ function assetDetail(row:Workspace['assets'][number],data:Workspace,link:Link,pe
     (a.estimate?financeUrl(link('investment',a.estimate.key,{view:'items'}),'Original estimate'): '')+
     data.rows.flatMap(item=>item.record.kind==='recovery'&&item.record.assetKey===row.key?
       [financeUrl(link('investment',item.key,{view:null}),item.record.title)]:[]).join('')+
-    (edit?financeUrl(link('investment','edit-'+row.key),'Edit asset','fin-edit-asset')+
-      financeUrl(link('investment','recover-'+row.key,{view:'records'}),'Add linked agreement','fin-asset-agreement'):'')+'</div>'+
+    (edit&&!row.manufacturing?financeUrl(link('investment','edit-'+row.key),'Edit asset','fin-edit-asset'):'')+
+    (edit?financeUrl(link('investment','recover-'+row.key,{view:'records'}),'Add linked agreement','fin-asset-agreement'):'')+'</div>'+
     (a.payments.length?'<h4>Scheduled payments</h4>'+table(['Payment','Period','Share','Schedule reference'],a.payments.map(p=>
       '<tr><th scope="row">'+html(p.id)+'</th>'+td(period(p.period))+td(p.share)+td(p.reference)+'</tr>').join('')):'')+
     '</article>';
@@ -290,12 +296,14 @@ function scheduleRows(form:HTMLFormElement){
     .map(field=>[field.name.replace('schedule-',''),field.value]))).filter(row=>row.id||row.share||row.amount||row.reference||row.date);
 }
 
-export function capitalEditor(data:Workspace,section:string,source:string,periods:Option[],products:Option[],selectedPeriod:string,product:string,rights:Rights,draft:boolean):OperationEditor|undefined{
+export function capitalEditor(data:AssetEditorData,section:string,source:string,periods:Option[],products:Option[],selectedPeriod:string,product:string,rights:Rights,draft:boolean,item?:ManufacturingItem):OperationEditor|undefined{
   const isReturns=section==='returns';
   if(!draft||!(isReturns?rights.returns:rights.investment)||!periods.length)return;
   const key=source.startsWith('edit-')?source.slice(5):null,previousRow=data.rows.find(row=>row.key===key),previous=previousRow?.record;
+  if(!item&&key&&data.assets.some(asset=>asset.key===key&&asset.manufacturing))return;
   const quoteDraft=source.startsWith('book-quote-')?data.toolingQuotes.find(row=>row.key===source.slice('book-quote-'.length)&&!row.asset&&!row.archived):undefined;
   const estimateDraft=data.estimateDetails.find(row=>row.key===(source.startsWith('book-estimate-')?source.slice('book-estimate-'.length):quoteDraft?.estimate));
+  if(!item&&estimateDraft&&(estimateDraft.record.category==='line'||estimateDraft.record.category==='in_house_tooling'))return;
   const draftProduct=quoteDraft?.product??estimateDraft?.record.productKey??product??'';
   const booking=!!(quoteDraft||estimateDraft);
   const originalCurrency='<label>Source currency<select name="currency">'+
@@ -307,27 +315,28 @@ export function capitalEditor(data:Workspace,section:string,source:string,period
   });
   if(!isReturns&&(source==='new-asset'||previous?.kind==='asset'||booking)){
     const a=previous as AssetRecord|undefined;
+    const itemClass=item&&(item.kind==='line'||item.kind==='in_house_tooling'?item.kind:'equipment');
     const orderPeriod=estimateDraft?.record.period??rowPeriod;
     const evidence=quoteDraft?.reference??estimateDraft?.record.reference??'';
     const selectedEstimate=a?.estimate?.key??estimateDraft?.key??'';
-    const estimateOptions=data.estimateDetails.map(row=>({key:row.key,label:row.record.title+' · '+row.balance+' '+row.originalCurrency}));
+    const estimateOptions=data.estimateDetails.filter(row=>!item||row.record.category===itemClass).map(row=>({key:row.key,label:row.record.title+' · '+row.balance+' '+row.originalCurrency}));
     const payment=(row?:AssetRecord['payments'][number])=>rowBlock('Payment',input('schedule-id','Payment ID',row?.id,'')+
       select('schedule-period','Payment period',periods,row?.period??orderPeriod)+amount('schedule-share','Payment share',row?.share,false)+
       input('schedule-reference','Payment evidence',row?.reference,''));
-    return wrap(a?'Edit capital asset':'Add capital asset',
+    return wrap(item?'Manufacturing investment · '+(item.kind==='in_house_tooling'?'In-house tooling':item.kind):a?'Edit capital asset':'Add capital asset',
       input('asset-id','Asset ID',a?.assetId??quoteDraft?.assetId,a||quoteDraft?'required readonly data-fixed':'')+
-      (!a&&!quoteDraft&&data.quoteOptions.length?select('quote','Supplier quote asset ID',data.quoteOptions,'','Use entered asset ID'):'')+
-      input('title','Asset title',a?.title??quoteDraft?.title)+select('category','Asset class',opts(assetLabels),
-        a?.category??(quoteDraft?'supplier_tooling':estimateDraft?.record.category??'equipment'))+
+      (!item&&!a&&!quoteDraft&&data.quoteOptions.length?select('quote','Supplier quote asset ID',data.quoteOptions,'','Use entered asset ID'):'')+
+      input('title','Asset title',a?.title??quoteDraft?.title)+(item?'<p>'+html(item.line+(itemClass==='equipment'?' · '+item.station:''))+'</p>':select('category','Asset class',opts(assetLabels).filter(option=>option.key===a?.category||['equipment','supplier_tooling'].includes(option.key)),
+        a?.category??(quoteDraft?'supplier_tooling':estimateDraft?.record.category??'equipment')))+
       select('mode','Ownership',opts({new:'New asset',existing_shared:'Existing shared asset'}),a?.mode??'new')+
-      originalCurrency+amount('gross','Gross cost',a?.gross??'',false)+
-      '<p>Leave gross cost blank for a linked supplier quote. New payments total a share of 1. Existing shared assets use allocation and depreciation only.</p>'+
+      originalCurrency+amount('gross',item?'Actual investment amount':'Gross cost',a?.gross??'',!!item)+
+      '<p>'+(item?'':'Leave gross cost blank for a linked supplier quote. ')+'New payments total a share of 1. Existing shared assets use allocation and depreciation only.</p>'+
       input('supplier','Supplier code',a?.supplier??quoteDraft?.supplier??'','')+
       input('part-number','Part number',a?.partNumber??quoteDraft?.partNumber??'','')+
       amount('quantity','Asset quantity',a?.quantity?.toString()??'',false)+
       (estimateOptions.length?select('estimate-key','Original estimate',estimateOptions,selectedEstimate,'No linked estimate')+
         amount('estimate-amount','Original amount to consume',a?.estimate?.amount??quoteDraft?.originalAmount??'',false):'')+
-      input('me','ME evidence',a?.meReference)+select('line','ME line ID',data.lines.map(line=>({key:line,label:line})),a?.lineId??'','No linked line')+
+      input('me','ME evidence',a?.meReference)+(item?'':select('line','ME line ID',data.lines.map(line=>({key:line,label:line})),a?.lineId??'','No linked line'))+
       input('purchase','Procurement evidence',a?.purchaseReference??evidence)+input('basis','Allocation basis',a?.basis)+
       '<fieldset><legend>Product allocation shares</legend>'+products.map(item=>amount('share:'+item.key,item.label,
         a?.allocations.find(row=>row.productKey===item.key)?.share??(!a&&item.key===(draftProduct||products[0]?.key)?'1':''),false)).join('')+'</fieldset>'+
@@ -336,8 +345,10 @@ export function capitalEditor(data:Workspace,section:string,source:string,period
       amount('life','Depreciation life (years)',String(a?.life??estimateDraft?.record.life??5))+amount('residual','Gross residual at end of life',a?.residual??'0')+
       repeats('payment',a?a.payments.map(payment):[payment(booking?{id:'initial',period:orderPeriod,share:'1',reference:evidence}:undefined)]),
       (form,element)=>({kind:'asset',
-        assetId:form.get('quote')||form.get('asset-id'),title:form.get('title'),category:form.get('category'),mode:form.get('mode'),
-        meReference:form.get('me'),purchaseReference:form.get('purchase'),lineId:form.get('line')||null,basis:form.get('basis'),
+        assetId:form.get('quote')||form.get('asset-id'),title:form.get('title'),category:itemClass??form.get('category'),mode:form.get('mode'),
+        meReference:form.get('me'),purchaseReference:form.get('purchase'),lineId:item?.line??(form.get('line')||null),basis:form.get('basis'),
+        ...(item&&itemClass==='equipment'?{stationItem:{station:item.station,kind:item.kind}}:{}),
+        ...(item?{actualInvestment:true}:{}),
         supplier:form.get('supplier'),partNumber:form.get('part-number'),quantity:form.get('quantity'),
         ...(form.get('estimate-key')?{estimate:{key:form.get('estimate-key'),amount:form.get('estimate-amount')}}:{}),
         gross:form.get('gross')||null,orderPeriod:form.get('order'),servicePeriod:form.get('service'),life:form.get('life'),residual:form.get('residual'),

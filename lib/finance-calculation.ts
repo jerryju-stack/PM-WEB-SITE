@@ -59,7 +59,9 @@ function websiteCalculation(b:CalculationBuilder) {
         for(const key of ['reported_revenue','reported_profit'])record[key]=b.make(prefix+':'+key,key,null,[],{status:'missing_input',periods:[p],productScope:[product.key],details:{message:'A cash-only scenario does not supply an operating statement.'}});
       } else if(s.policy.rules.model==='manufacturing') {
         const model=business?.(product.key,p,ordinal,def);
-        const volume=model?.volume??get('volume','pieces'),price=model?.price??get('unit_sales',s.currency+'/piece'),materialUnit=model?.material??get('unit_material',s.currency+'/piece');
+        const closed=period.metadata.salesForecastClosed===true;
+        const volume=closed?def('closed_sales_volume',[],()=>ZERO,{unit:'pieces',currency:null,formula:'Sales forecast year closed'}):model?.volume??get('volume','pieces');
+        const price=model?.price??get('unit_sales',s.currency+'/piece'),materialUnit=model?.material??get('unit_material',s.currency+'/piece');
         record.volume=volume;
         const dev=development(product.key,p,volume,def);
         const engineering=def('net_engineering',[dev.gross,dev.recovery],([gross,recovery])=>gross.sub(recovery));
@@ -81,7 +83,8 @@ function websiteCalculation(b:CalculationBuilder) {
         if(volume.q?.n===0n)unitLabor=def('unit_labor',[volume],()=>ZERO,{unit:s.currency+'/piece',currency:s.currency});
         else if(!operations.length) {unitLabor=b.make(prefix+':unit_labor','unit_labor',null,[volume],{unit:s.currency+'/piece',currency:s.currency,status:'missing_input',details:{message:'A manufacturing product requires its operation lines.'}});record.unit_labor=unitLabor;}
         else unitLabor=def('unit_labor',operations,sum,{unit:s.currency+'/piece',currency:s.currency});
-        const revenue=def('revenue',[volume,price],([v,u])=>v.mul(u)),material=def('material',[volume,materialUnit],([v,u])=>v.mul(u)),labor=def('labor',[volume,unitLabor],([v,u])=>v.mul(u));
+        const revenue=closed?def('revenue',[volume],()=>ZERO):def('revenue',[volume,price],([v,u])=>v.mul(u));
+        const material=def('material',[volume,materialUnit],([v,u])=>v.mul(u)),labor=def('labor',[volume,unitLabor],([v,u])=>v.mul(u));
         if(model?.material)record.unit_material=model.material;
         if(model?.price)record.unit_sales=model.price;
         if(model?.partCosts.length){

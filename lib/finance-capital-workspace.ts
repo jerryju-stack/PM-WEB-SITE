@@ -2,14 +2,22 @@ import type {CalculationOutput,CalculationReport} from './finance-calculation-ty
 import type {FinanceSnapshot} from './finance-contracts.ts';
 import {archived} from './finance-business.ts';
 import {Decimal,sum} from './finance-decimal.ts';
-import {capitalAssets,capitalCurrency,capitalEstimates,capitalLines,capitalOrdinal,capitalQuoteRows,capitalRows,resolveAssetGross} from './finance-capital.ts';
+import {capitalAssets,capitalCurrency,capitalEstimates,capitalLines,capitalOrdinal,capitalQuoteRows,capitalRows,manufacturingAsset,resolveAssetGross} from './finance-capital.ts';
 import type {CapitalRecord} from './finance-capital.ts';
 import type {CapitalCashEvent} from './finance-capital-calculation.ts';
 import {caseFinanceRate} from './finance-fx.ts';
 import {screenMetric} from './finance-workspace.ts';
+import {receivableTermsIndex} from './finance-receivable-terms.ts';
 
 const q=Decimal.from;
 const exact=(output:CalculationOutput)=>output.exact?new Decimal(BigInt(output.exact.numerator),BigInt(output.exact.denominator)):null;
+export function manufacturingInvestmentWorkspace(snapshot:FinanceSnapshot,report:CalculationReport){
+  const data=capitalWorkspace(snapshot,report,null,null,true);
+  const assets=data.assets.filter(asset=>asset.manufacturing),keys=new Set(assets.map(asset=>asset.key));
+  return {assets,rows:data.rows.filter(row=>keys.has(row.key)),currency:data.currency,currencies:data.currencies,
+    estimateDetails:data.estimateDetails.filter(row=>row.record.category!=='supplier_tooling'),lines:data.lines,
+    quoteOptions:[],toolingQuotes:[]};
+}
 export function capitalWorkspace(s:FinanceSnapshot,report:CalculationReport,product:string|null,source:string|null,showAssets:boolean,
   period:string|null=null,presentation=report){
   const currency=capitalCurrency(s),scale=s.policy.currencyScales[currency],assetRows=capitalAssets(s),rows=capitalRows(s),isArchive=archived(s);
@@ -25,7 +33,7 @@ export function capitalWorkspace(s:FinanceSnapshot,report:CalculationReport,prod
     const linked=s.inputs.find(item=>item.metricKey==='p09.design'&&record.lineId&&
       (item.conversion.operations as {lines:{line:string}[]}).lines.some(line=>line.line===record.lineId));
     const original=quote?q(quote.value):record.gross===null?null:q(record.gross);
-    return {key:row.key,record,originalCurrency,sourceCurrency:quote?.currency??originalCurrency,
+    return {key:row.key,record,manufacturing:manufacturingAsset(record),originalCurrency,sourceCurrency:quote?.currency??originalCurrency,
       originalAmount:original?.text(s.policy.currencyScales[quote?.currency??originalCurrency])??null,
       exchangeRate:(quote?caseFinanceRate(s,quote.currency??currency,currency,quote.periodKey):rate)?.text(8)??null,
       amount:amount?.text(scale)??null,allocated:amount?.mul(share).text(scale)??null,
@@ -127,6 +135,7 @@ export function capitalWorkspace(s:FinanceSnapshot,report:CalculationReport,prod
   const workingIndex=report.periods.indexOf(workingPeriod);
   const allTerms=scopes.filter(row=>row.conversion.capital.kind==='terms').sort((a,b)=>capitalOrdinal(s,b.periodKey)-capitalOrdinal(s,a.periodKey));
   const workingProducts=Object.keys(presentation.products).filter(key=>!product||product===key);
+  const receivable=receivableTermsIndex(s);
   const termAt=(key:string,index:number)=>allTerms.find(row=>row.productKey===key&&capitalOrdinal(s,row.periodKey)<=index);
   const historicalTerms=new Map(archiveAssumptions.map(row=>[row.product,row]));
   const hasArchiveTerms=(key:string)=>{
@@ -138,13 +147,16 @@ export function capitalWorkspace(s:FinanceSnapshot,report:CalculationReport,prod
     const active=term?.conversion.capital.kind==='terms'?term.conversion.capital:null;
     const historical=historicalTerms.get(key);
     const recorded=active!==null||hasArchiveTerms(key);
+    const ar=receivable.at(key,workingIndex);
+    const arFrom=ar.row?report.periods[Math.max(capitalOrdinal(s,ar.row.periodKey),ar.assignment?capitalOrdinal(s,ar.assignment.periodKey):0)]:null;
     const balances=presentation.products[key].periodic[workingIndex];
     return {product:key,source:term?.key??null,reference:active?.reference??null,effectiveFrom:active?.period??null,
       inventoryDays:active?.inventoryDays??historical?.inventory.value??null,
-      receivableDays:active?.receivableDays??historical?.ar.value??null,
-      payableDays:active?.payableDays??historical?.ap.value??null,days:active?.days??(recorded?360:null),
+      receivableDays:ar.days??active?.receivableDays??historical?.ar.value??null,receivableMode:ar.row?ar.mode:null,
+      receivableSource:ar.row?.key??null,receivableEffectiveFrom:arFrom,
+      payableDays:active?.payableDays??historical?.ap.value??null,days:active?.days??(recorded||ar.row?360:null),
       metrics:Object.fromEntries(['inventory','receivables','payables','nwc','nwc_change'].map(metric=>
-        [metric,recorded?compact(balances?.[metric]):null]))};
+        [metric,recorded||metric==='receivables'&&ar.row?compact(balances?.[metric]):null]))};
   }):[];
   const inventoryTotals={
     quoted:totalAmounts([...estimateDetails.map(row=>row.amount),...coveredAssets.map(row=>assetAmount(row)),...standaloneQuotes.map(row=>row.amount)]),
@@ -201,7 +213,19 @@ export function capitalWorkspace(s:FinanceSnapshot,report:CalculationReport,prod
       return {period,metrics:Object.fromEntries(keys.map(key=>[key,(!workingBasis&&(key==='nwc'||key==='nwc_change'))?
         null:compact(result?.periodic[i]?.[key])]))};
     }),
-    workingCapital,workingPeriod,
+    workingCapital,workingPeriod,receivableTerms:{
+      shared:receivable.shared.map(row=>({key:row.key,record:row.conversion.receivable})),
+      assignments:receivable.assignments.map(row=>({key:row.key,record:row.conversion.receivable})),
+      legacy:!showAssets&&!cashOnly?s.products.flatMap(product=>{
+        let last:string|undefined;
+        return report.periods.flatMap((period,i)=>{
+          const item=receivable.legacy(product.key,i);
+          if(!item||item.key===last)return [];
+          last=item.key;
+          return [{product:product.key,period,...item}];
+        });
+      }):[]
+    },
     paybackPrecision:metrics.payback_period?.exact?exact(metrics.payback_period)?.text(6)??null:null,
     totals:Object.fromEntries(['operating_profit','full_cost_management_profit','cqa.mpbitri','incremental_profit','discount_rate','npv','irr','payback_period','peak_funding_requirement',
       'capital_gross','capital_allocated','capital_new','capital_payments','capital_receipts','capital_agreed','capital_actual_receipts','capital_net','capital_salvage'].map(key=>[key,compact(metrics[key])])),

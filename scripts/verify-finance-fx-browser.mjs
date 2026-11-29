@@ -31,9 +31,9 @@ try{
   const page=await context.newPage(),errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   const pending=async(id,value)=>{
-    const rendered=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/finance/workspace'));
+    const rendered=id==='#fin-filter-period'?null:page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/finance/workspace'));
     await page.locator(id).selectOption(value);
-    assert.equal((await rendered).status(),200);
+    if(rendered)assert.equal((await rendered).status(),200);
     await page.waitForFunction(({id,value})=>document.querySelector(id)?.value===value,{id,value});
   };
   const exportJson=async(id)=>{
@@ -42,7 +42,8 @@ try{
     const download=await ready;
     return JSON.parse(await readFile(await download.path(),'utf8'));
   };
-  const card=(metric)=>page.locator('#metric-'+metric+'').locator('..');
+  const card=(metric)=>page.locator('.fin-metric').filter({has:page.locator('#metric-'+metric)});
+  const profitAmount=async()=>(await card('operating_profit').locator('.fin-summary-value :is(.fin-value,.fin-value-unit)').allTextContents()).join(' ');
   const contribution=page.locator('.fin-panel').filter({has:page.getByRole('heading',{name:/^Product contribution/})});
   const settings=page.locator('#fin-more-settings');
   const openSettings=async()=>{
@@ -52,14 +53,14 @@ try{
   await card('operating_profit').waitFor();
   assert.equal(await page.locator('.fin-metric').count(),4);
   assert.equal(await page.locator('#fin-fx-settings').isVisible(),false);
-  assert.equal(await page.locator('#fin-filter-baseline').isVisible(),false);
+  assert.equal(await page.locator('#fin-filter-baseline').isVisible(),true);
   assert.match(await contribution.innerText(),/300\.00 USD/);
-  assert.match(await card('operating_profit').innerText(),/200\.00 USD/);
+  assert.equal(await profitAmount(),'200.00 USD');
   assert.match(await contribution.innerText(),/40%/);
   await openSettings();
   await pending('#fin-display-currency','JPY');
-  assert.match(await contribution.innerText(),/45,000 JPY/);
-  assert.match(await card('operating_profit').innerText(),/30,000 JPY/);
+  assert.match(await contribution.innerText(),/45K JPY/);
+  assert.equal(await profitAmount(),'30K JPY');
   assert.match(await contribution.innerText(),/40%/);
   assert.match(await page.locator('.fin-chart canvas').getAttribute('aria-label'),/JPY/);
   const dashboard=await exportJson('#fin-export-dashboard');
@@ -87,15 +88,15 @@ try{
   assert.match(await page.locator('[data-fx-preview]').innerText(),/180\.00 USD/);
   await page.getByRole('button',{name:'Save version rates'}).click();
   await page.getByText(/1 USD = 0\.75 EUR/).waitFor();
-  assert.match(await card('operating_profit').innerText(),/27,000 JPY/);
+  assert.equal(await profitAmount(),'27K JPY');
   await page.reload();
   await card('operating_profit').waitFor();
   await openSettings();
-  assert.match(await card('operating_profit').innerText(),/27,000 JPY/);
+  assert.equal(await profitAmount(),'27K JPY');
   const after=(await api(versions+'/'+b));
   assert.equal((await api(versions+'/'+a)).snapshot.policy.fx.rates.EUR,'0.90');
 
-  await page.locator('.fin-tabs a').filter({hasText:'Version Comparison'}).click();
+  await page.getByRole('link',{name:'Full version comparison',exact:true}).click();
   const comparison=page.locator('.fin-panel').filter({has:page.getByRole('heading',{name:'Business change and FX impact',exact:true})});
   await comparison.waitFor();
   const profit=comparison.getByRole('row',{name:/^Operating Profit/}).filter({hasNotText:'Margin'});

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>财务通用录入优化方案 V2</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f1f4f5; color: #213642; font: 16px/1.72 "Microsoft YaHei", "PingFang SC", sans-serif; }
+main { max-width: 1050px; margin: 24px auto; padding: 38px 48px; background: white; }
+h1, h2, h3 { color: #193d4b; line-height: 1.35; }
+h1 { margin: .2em 0; font-size: 2.1em; } h2 { font-size: 1.38em; margin: 1.8em 0 .6em; } h3 { font-size: 1.05em; margin: 1.15em 0 .3em; }
+p { margin: .5em 0 .8em; } .meta, .note { color: #526976; font-size: .91em; }
+.decision { background: #edf6f4; border-left: 4px solid #287368; padding: .8em 1em; }
+.ui { color: #a21b24; background: #fff4f4; border-left: 4px solid #b32632; padding: .6em 1em; }
+.ui strong { color: #981821; } a { color: #135b70; text-underline-offset: .18em; }
+table { width: 100%; border-collapse: collapse; font-size: .94em; margin: .65em 0 1em; }
+th, td { padding: .58em .64em; text-align: left; vertical-align: top; border-bottom: 1px solid #d9e1e4; }
+th { color: #173f4a; background: #eaf2f3; } td:first-child { font-weight: 600; }
+ul, ol { padding-left: 1.55em; } li { margin: .32em 0; } code { font-size: .93em; overflow-wrap: anywhere; }
+@media (max-width: 720px) { main { margin: 0; padding: 20px 14px; } body { font-size: 15px; } table { font-size: .9em; } th, td { padding: .4em; } }
+@media print { @page { size: A4; margin: 15mm; } main { padding: 0; margin: 0; max-width: none; } body { background: white; font-size: 10pt; } h2, h3 { break-after: avoid; } tr, .decision, .ui { break-inside: avoid; } thead { display: table-header-group; } * { print-color-adjust: exact; } }
+</style>
+</head>
+<body><main>
+<header><div class="meta">Project Station　·　项目更新方案　·　V2 审批稿　·　2026 年 11 月 27 日</div>
+<h1>财务通用录入优化方案</h1>
+<p class="decision"><strong>建议批准的业务规则</strong>　市场销量统一维护预测业务量。费用按手中资料的粒度录一次：拿到总报价就填总额，拿到逐期计划就填明细，发生期与付款期分别确认。两种录法落到同一笔业务、同一套期间记录。</p>
+<p>本方案承接 CASE-001 易用性审查，适用于其他项目、报价单、工时计划及手工预测。附件用于解释问题和回归核对；项目运行不依赖工作表名称、单元格、模板指纹或固定年份。下文红色段落列出拟议的可见界面调整。<a href="finance-entry-update-v2-prompts.md">配套 Codex 分阶段引导词</a></p></header>
+<section><h2>一、这次为什么分成两期</h2>
+<table><thead><tr><th style="width:19%">层次</th><th>核对结果</th><th style="width:28%">对新方案的含义</th></tr></thead><tbody>
+<tr><td>原表的项目预算</td><td>投产日是 2019-11-01，属第四季度。四张产品财务表的 R426 按投产季度选择投产前占比，第一至第四季度依次为 87.5%、75%、62.5%、50%；S426 取剩余比例。D426、E426 分别用开发预算总额 Q426 乘这两个比例。</td><td>本案例的 50%／50% 有预算依据。Year 0 指投产前，2019 年是投产当年。</td></tr>
+<tr><td>网站上的案例明细</td><td>PM 工作包原有 200 小时，PV 夹具原报价为 10,000 元。复现案例时，将同一预算比例下推至工作包和夹具，所以网页分别出现 100＋100 小时和 5,000＋5,000 元。</td><td>原始工时单、夹具报价本身均未给出两张分期单据。把原数填进一期会增加全期合计。</td></tr>
+<tr><td>系统的期间要求</td><td>现有开发成本记录分别保存预计发生期和付款期，用于期间成本和现金流。旧案例假设付款期等于分配的发生期，实际付款尚缺凭证。</td><td>系统需要期间来算现金流；期间数、分配比例、付款时间由业务依据决定。一次采购可只发生一期，也可分多次付款。</td></tr>
+</tbody></table>
+<p class="note">可复核原附件的 Input!C12、PM!D2、PV cost!O9，以及 Financials RO Ret_SPR4 的 J12、Q426:S426、D426:E426。参见<a href="validation/project-finance/CASE-001/工程与项目管理页验收.md">工程工作包与两期记录</a>、<a href="validation/project-finance/CASE-001/预算与版本页验收.md">报价预算的分期依据</a>和<a href="../lib/finance-development.ts">成本记录合同</a>。</p></section>
+<section><h2>二、哪种录法更直观</h2>
+<table><thead><tr><th>方式</th><th>手上只有一份总报价</th><th>手上已有各期计划</th><th>录入员和审核员的代价</th></tr></thead><tbody>
+<tr><td>总额优先</td><td>10,000 元填一次，再指定全额归某期或按依据分配。</td><td>需要把明细相加，再解释怎么拆回各期。</td><td>适合询价、工时估算；缺少排期时必须能保留待分配金额。</td></tr>
+<tr><td>逐期优先</td><td>录入员先手算各期金额，容易将总额照填到单期。</td><td>3,000、7,000 元直接录，系统合计 10,000。</td><td>适合已有预算明细、交付里程碑或排产计划；总报价缺少直接入口。</td></tr>
+<tr><td>按资料粒度录入<br>推荐</td><td>从工作包或报价汇总位置填 10,000，明确分期后生成明细。</td><td>从期间明细填 3,000 和 7,000，系统反算总额；若另有核定总额，则核对差额。</td><td>沿用操作者正在看的业务对象。一次保存产生一套有效数据，可分别复核总数、分期和余额。</td></tr>
+</tbody></table>
+<p><strong>默认行为。</strong> 从工作包进入时默认按总额，从某一期进入时默认按该期。单期 10,000 元有明确日期时可直接 100% 归入一期；资料只有总额时允许留在共享草稿，保存为待排期。部分已分配时保留余量；受缺口影响的期间指标和现金流标明预测不完整。未给出日期的付款继续待确认。</p>
+<p><strong>修改语义。</strong> 总工时保持 200、把第一期 100 调成 120 时，预览应显示剩余可分配 80；确认重分配后才形成 120＋80。若资料明确新增 20 小时，应修订总额至 220 并保留修订依据。逐期录入且无核定总额时，两期各 120、100，合计自然为 220。系统不得因数值相同猜测录入意图。</p>
+<p><strong>试点范围。</strong> 先落工程工作包工时、独立夹具及单列开发费用。销量沿用车辆数或直接件数，汇率按货币对，预算、实际付款按各自单据。费用分期功能按同构业务推广。</p></section>
+<section><h2>三、市场销量作为预测业务量的唯一维护入口</h2>
+<table><thead><tr><th style="width:23%">业务归属</th><th>落地规则</th></tr></thead><tbody>
+<tr><td>建档与经营年度</td><td>先用空白项目验证有权限的业务人员能否建立或选择产品、市场、关联关系及经营年度。已有建档入口可用时，市场销量直接复用其数据。仅在完整路径不足时，在 01 市场销量补最小入口。复用现有项目财务版本与经营年度机制。</td></tr>
+<tr><td>整车量与产品件数</td><td>同一车型、市场、年度、预测版本的整车需求维护一次。每款产品保留自己的配置率和单车用量。也支持业务直接给出某产品的件数，并记录其来源。一个产品市场期间只采用一种有效计算依据。</td></tr>
+<tr><td>下游跟随</td><td>BOM 按产品预测件数×单耗，制造按预测件数和工序参数推算负荷，费用和回报读取各自依赖的上游结果。设备数量、实测产量、批准预算、实际付款和已关闭期间各有独立凭据。经营年度结束后的回款或营运资金释放仍按财务日历处理。</td></tr>
+<tr><td>客户条款与例外</td><td>信用账期由财务条款维护，按客户／合同和生效期供相关产品继承。产品专属条款和需求例外须标明依据。更新一个共享数时，一次预览列出会变化的产品和保留例外的产品。既有独立旧值仅在来源关系可证实时建立共享关联。</td></tr>
+</tbody></table>
+<p><strong>验收算例。</strong> 同一车型在某市场年需求 585 辆，A 产品每车 2 件，B 产品每车 1 件，配置率均为 100%。将需求改为 586 后，A 应从 1,170 变为 1,172 件，B 从 585 变为 586 件。若另有一款产品依据独立订单直接填报 400 件，它应继续显示 400 件。刷新后，商务与下游同一范围的引用量应一致。</p></section>
+<section><h2>四、界面变更清单</h2>
+<p>保留十个模块、现有页面布局、导航、预览和共享草稿保存位置。以下调整使用已有控件样式；是否可完全复用现有控件在第一阶段走查中确认。</p>
+<p class="ui"><strong>🟥 有条件新增 · 市场销量建档。</strong> 若现有路径无法完成首录，在“新增市场预测”的产品／市场选择位置提供就近建档或直达维护入口，建好后回到原年度。其他模块引用 01 的结果。</p>
+<p class="ui"><strong>🟥 推荐的必要调整 · 明确总额和本期。</strong> 在既有工作包／费用编辑区让录入员能识别并选择“工作包总量／总额”与“本期数量／金额”，按需展开期间分配；在既有预览区列出总额、各期、待分配额及差额。已有位置能表达这些信息时直接替换标签；不另建录入页面。</p>
+<p class="ui"><strong>🟥 复用现有提示位置 · 计量口径和影响范围。</strong> 汇率用“1 USD = 6.82 CNY”明确报价方向；需要时并列显示折算基准。共享需求／账期预览列出受影响产品及例外；期间或付款未齐时显示待确认。BOM 保留已同步的价格入口，夹具表利用已有折叠方式收起无关覆盖项。返回按钮如需改名，按实际落点命名。</p></section>
+<section><h2>五、实施顺序、责任与通过条件</h2>
+<table><thead><tr><th style="width:23%">工作包</th><th>实施和交付</th><th style="width:36%">通过条件</th></tr></thead><tbody>
+<tr><td>1　核实入口与基线<br>商务、财务、前后端</td><td>在空白项目及已有案例各走一次，核对权限、主数据来源、退回落点、各模块用量与期间含义。交现状图、可复用入口与红色变更清单。</td><td>给出从首页到首笔销量的可重复路径，或明确哪一步缺少什么。保存旧案例关键数和工作区、预览响应体基线。</td></tr>
+<tr><td>2　共享业务量<br>商务、成本核算</td><td>先补通空白项目，再接通源需求、产品规则和下游引用。用已有共享草稿预览与修订保存，处理直接填报和例外。</td><td>空白项目可保存首笔销量及首行 BOM；585→586 算例通过，已批准基线回读一致。修改单耗只影响材料需求。</td></tr>
+<tr><td>3　通用总额与分期试点<br>工程、验证、财务控制</td><td>增加稳定业务标识连接总量与期间明细。复用现有发生期、付款期及成本计算。未排期金额放在草稿承诺／计划层；进入期间计算的只有有效分期。付款计划单独维护。</td><td>覆盖单期、两期、三期和未排期，工时、原币金额各自守恒。重复保存不新增记录；已发生或已锁定的期间按原控制处理。改付款期只移动相应现金支出。</td></tr>
+<tr><td>4　共用条款、汇率与返回<br>财务、前端</td><td>接通带生效期的客户条款；复用 FX 基准换算；修正 PM 保存后返回及商务下拉框事件；减少验证费用表的无关滚动。</td><td>75→80 天只传播到继承条款的产品。正确的美元报价换基准后等值；PM 保存刷新后一次返回期间列表、再一次返回工作包。下拉操作无异常。</td></tr>
+<tr><td>5　性能与集成回归<br>前后端、财务审核</td><td>分别测制造首次取数、BOM 再访、单字段预览，按修订和权限复用有效数据。用原案例及一份无模板项目从建档走到回报。</td><td>同环境比较改前改后耗时、调用数、传输量、解码量。BOM 再访及单字段响应明显缩小；预览数值、草稿回读和批准版对账无差异。</td></tr>
+</tbody></table>
+<p><strong>版本与迁移。</strong> 旧数据默认按原口径读取。仅在有明确业务关联时将原分期记录挂到同一总额，保留记录键、来源、原币、期间、实际凭证和快照。不能可靠识别的旧行继续逐期维护。新建组合计划的写入须原子完成，复用版本冲突检测和幂等保存；既有已发生事实优先按原纠正流程处理。阶段可独立提交，若试点未达标，回退到原录入路径并保留已保存资料。</p></section>
+<section><h2>六、审批后如何启动</h2>
+<p>建议先批准市场销量归口，以及“按资料粒度录一次、分期单独核对”的规则。实施从入口核实开始，空白项目到首笔销量跑通后再落费用试点。正式推广以一份不含本案例名称、季度公式或工作簿的新项目通过验收为准。</p>
+<p>交接时使用<a href="finance-entry-update-v2-prompts.md">Codex 分阶段引导词</a>。上轮审查的金额与性能证据见<a href="validation/project-finance/CASE-001/财务原始数据录入易用性审查_2026-11-24.pdf">原始数据录入易用性审查</a>。</p></section>
+</main></body></html>

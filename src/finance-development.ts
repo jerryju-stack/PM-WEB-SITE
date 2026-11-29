@@ -5,6 +5,7 @@ import type {DevelopmentCost,DevelopmentModule} from '../lib/finance-development
 import type {developmentWorkspace} from '../lib/finance-development-calculation.ts';
 import type {ValidationPhase} from '../lib/finance-validation-workspace.ts';
 import {currencyOptions} from '/finance-fx.js';
+import {commitmentDetails,commitmentEditor,commitmentEntry,commitmentList} from '/finance-development-commitments.js';
 
 type Workspace=ReturnType<typeof developmentWorkspace>;
 type Source=Workspace['rows'][number];
@@ -35,7 +36,8 @@ const factTypes=['incurred','payment','receipt'] as const;
 const factLabels={incurred:'Actual occurrence',payment:'Actual payment',receipt:'Actual customer receipt'};
 const summaryKeys=['development_budget','development_gross','development_actual','development_remaining','development_recovery','net_engineering','development_cash'];
 
-function renderDetails(row:Source,link:Link,periodLabel:(s:string)=>string,productLabel:(s:string)=>string,currency:string,canEdit:boolean,reportingCurrency=currency){
+function renderDetails(row:Source,link:Link,periodLabel:(s:string)=>string,productLabel:(s:string)=>string,currency:string,canEdit:boolean,reportingCurrency=currency,
+  commitment?:{key:string;legacy?:boolean;locked?:boolean}){
   const {cost,actual}=row,recovery=cost.recovery;
   const item=(label:string,value:string)=>'<dt>'+html(label)+'</dt><dd>'+html(value)+'</dd>';
   const engineeringBasis=cost.module==='engineering'?
@@ -55,10 +57,10 @@ function renderDetails(row:Source,link:Link,periodLabel:(s:string)=>string,produ
     item('Cost occurrence evidence',actual?.incurred?'Recorded':'To collect')+
     item('Payment evidence',actual?.payment?'Recorded':'To collect')+
     (reportingCurrency!==currency?item('Converted forecast',row.reporting===null?'Exchange rate to collect':row.reporting+' '+reportingCurrency):''):'';
-  return '<article class="fin-dev-source" id="fin-development-source">'+title(cost.title)+'<p>'+html(cost.costRef)+' · '+html(cost.group)+' · '+html(categoryLabels[cost.category])+
+  return '<article class="fin-dev-source" id="fin-development-source">'+title(cost.title)+'<p>'+html(row.commitmentKey?cost.group:cost.costRef+' · '+cost.group)+' · '+html(categoryLabels[cost.category])+
     (cost.stage?' · '+html(cost.stage):'')+(cost.role?' · '+html(cost.role):'')+'</p>'+
     '<dl>'+item('Evidence',cost.reference)+engineeringBasis+prototypeBasis+validationBasis+
-    item('Expected payable',row.planned+' '+currency)+item('Occurrence / payment period',periodLabel(cost.period)+' / '+periodLabel(cost.paymentPeriod))+
+    item('Expected payable',row.planned+' '+currency)+item('Occurrence / payment period',periodLabel(cost.period)+' / '+(cost.paymentPeriod?periodLabel(cost.paymentPeriod):'To confirm'))+
     item('Product allocation',cost.allocations.map(item=>productLabel(item.productKey)+' '+(Number(item.share)*100).toFixed(2)+'%').join(', '))+
     item('Allocation basis',cost.allocationBasis)+item('Customer responsibility',recoveryLabel[recovery.method])+
     (recovery.method==='none'?'':item('Recovery basis',recovery.amount+' '+currency+(recovery.method==='piece_price'?'/piece · '+productLabel(recovery.productKey):'')+
@@ -70,8 +72,19 @@ function renderDetails(row:Source,link:Link,periodLabel:(s:string)=>string,produ
       const fact=actual[kind];
       return fact?['<tr><th scope="row">'+factLabels[kind]+'</th>'+td(fact.amount+' '+row.actualCurrency)+td(periodLabel(fact.period))+td(fact.date)+td(fact.reference)+'</tr>']:[];
     }).join('')):'')+
-    (canEdit?'<div class="fin-actions">'+(!actual?financeUrl(link(cost.module,'edit-'+row.key),'Edit forecast','fin-development-edit'):'')+
-      financeUrl(link(cost.module,'actual-'+row.key),actual?'Review actuals':'Record actuals','fin-development-actual')+'</div>':'')+'</article>';
+    (commitment||canEdit?'<div class="fin-actions">'+(commitment?financeUrl(link(cost.module,commitment.key),
+      commitment.legacy?'View full historical quote':'View full-period plan','fin-development-commitment-link'):'')+
+      (canEdit&&!actual&&!commitment?.locked?financeUrl(link(cost.module,'edit-'+row.key),row.commitmentKey?'Edit this period':'Edit forecast','fin-development-edit'):'')+
+      (canEdit?financeUrl(link(cost.module,'actual-'+row.key),actual?'Review actuals':'Record actuals','fin-development-actual'):'')+'</div>':'')+'</article>';
+}
+
+function commitmentFor(data:Workspace,row:Source){
+  if(row.commitmentKey){
+    const plan=data.commitments.find(item=>item.key===row.commitmentKey);
+    return {key:row.commitmentKey,locked:plan?.lines.find(line=>line.key===row.key)?.locked};
+  }
+  const legacy=data.legacyFixtures.find(item=>item.lines.some(line=>line.key===row.key));
+  if(legacy)return {key:legacy.key,legacy:true};
 }
 
 export function developmentPage(data:Workspace,module:DevelopmentModule,source:string,link:Link,periods:Item[],products:Item[],rights:Rights,activeDraft:boolean,dictionary:Dictionary){
@@ -88,12 +101,13 @@ export function developmentPage(data:Workspace,module:DevelopmentModule,source:s
     summaryKeys.map(key=>td(period.metrics[key]==null?null:period.metrics[key]+' '+data.currency)).join('')+'</tr>').join(''));
   const list=data.rows.length?table(['Source row','Stage / batch / round','Occurrence','Payment','Net payable forecast'],data.rows.map(item=>
     '<tr><th scope="row">'+financeUrl(link(module,item.key),item.cost.title,'development-'+item.key)+'<small class="fin-state">'+html(item.cost.costRef)+'</small></th>'+
-    td(item.cost.group)+td(periodLabel(item.cost.period))+td(periodLabel(item.cost.paymentPeriod))+td(item.planned+' '+item.originalCurrency)+'</tr>').join('')):'<p>No development records in this scope.</p>';
+    td(item.cost.group)+td(periodLabel(item.cost.period))+td(item.cost.paymentPeriod?periodLabel(item.cost.paymentPeriod):'To confirm')+td(item.planned+' '+item.originalCurrency)+'</tr>').join('')):'<p>No development records in this scope.</p>';
   const heading={engineering:'Engineering cost records & financials',prototypes:'Prototype cost records & financials',validation:'Validation cost records & financials'};
   return '<section class="fin-panel"><div class="fin-panel-head"><h2>'+html(heading[module])+'</h2></div><div class="fin-actions">'+
     (Object.keys(labels) as DevelopmentModule[]).filter(key=>key!==module).map(key=>financeUrl(link(key),labels[key])).join('')+'</div>'+
     '<h3>Development by period</h3>'+metrics+(archive?'<p class="fin-muted">Gross development and development cash here show added detail. Net engineering includes the archived Financials schedule.</p>':'')+
-    actions+list+(row?renderDetails(row,link,periodLabel,productLabel,row.originalCurrency,!!rights[module]&&activeDraft):'')+archive+'</section>';
+    actions+list+(row?renderDetails(row,link,periodLabel,productLabel,row.originalCurrency,!!rights[module]&&activeDraft,
+      row.originalCurrency,commitmentFor(data,row)):'')+archive+'</section>';
 }
 
 export type EngineeringView='packages'|'validation-hours'|'records';
@@ -133,8 +147,11 @@ export function engineeringPage(data:Workspace,scope:EngineeringScope,link:Link,
   const periodLabel=(key:string)=>periods.find(item=>item.key===key)?.label??key;
   const productLabel=(key:string)=>products.find(item=>item.key===key)?.label??key;
   if(scope.source){
+    const details=commitmentDetails(data,'engineering',scope.source,link,periods,!!rights.engineering&&draft);
+    if(details)return {summary:'',body:details};
     const row=data.rows.find(item=>[item.key,'edit-'+item.key,'actual-'+item.key].includes(scope.source));
-    return {summary:'',body:row?'<section class="fin-panel">'+renderDetails(row,link,periodLabel,productLabel,row.originalCurrency,!!rights.engineering&&draft)+'</section>':''};
+    return {summary:'',body:row?'<section class="fin-panel">'+renderDetails(row,link,periodLabel,productLabel,row.originalCurrency,!!rights.engineering&&draft,
+      row.originalCurrency,commitmentFor(data,row))+'</section>':''};
   }
   if(scope.view==='records')return {summary:'',body:developmentPage(data,'engineering','',link,periods,products,rights,draft,dictionary)};
   if(scope.view==='validation-hours')return {summary:'',body:engineeringValidation(data,scope,link,productLabel)};
@@ -165,11 +182,13 @@ export function engineeringPage(data:Workspace,scope:EngineeringScope,link:Link,
   const summary='<div class="fin-metrics fin-overview-metrics" aria-label="Engineering summary">'+cards.map(([label,value,caption])=>
     '<section class="fin-metric"><div class="fin-metric-label">'+html(label)+'</div><div class="fin-summary-value"><strong class="fin-value">'+html(value)+
     '</strong></div><small class="fin-state">'+html(caption)+'</small></section>').join('')+'</div>';
-  const records=data.engineeringPackages.map(plan=>{
+  const commitments=data.commitments.filter(plan=>!scope.period||plan.occurrenceIncomplete||plan.lines.some(line=>line.period===scope.period));
+  const records=data.engineeringPackages.filter(plan=>!data.commitments.some(item=>item.key===plan.key)).map(plan=>{
     const label=(scope.product?[scope.product]:plan.products).map(productLabel).join(', ');
     const actuals=data.rows.filter(row=>plan.items.includes(row.key)&&row.actual?.incurred).length;
     const status=actuals===0?'Awaiting actuals':actuals===plan.items.length?'Occurrence recorded':'Partial actuals';
-    return '<tr><th scope="row">'+financeUrl(link('engineering','',{engineeringPackage:plan.key}),plan.title,'engineering-package-'+plan.key)+
+    return '<tr><th scope="row" data-case-records="'+html(JSON.stringify(plan.items))+'">'+
+      financeUrl(link('engineering','',{engineeringPackage:plan.key}),plan.title,'engineering-package-'+plan.key)+
       '<small class="fin-state">'+html([label,plan.role].filter(Boolean).join(' · '))+'</small></th>'+td(hours(plan.hours))+
       td(plan.rate?money(plan.rate.value,plan.rate.currency)+' '+plan.rate.currency:plan.multipleRates?'Varies by period':'—')+
       td(money(plan.labor))+td(money(plan.travel))+td(money(plan.total))+td(status)+'</tr>';
@@ -177,9 +196,10 @@ export function engineeringPage(data:Workspace,scope:EngineeringScope,link:Link,
   const missingRates=data.engineeringPackages.some(plan=>plan.total===null);
   return {summary,body:engineeringPanel('Engineering work packages','<p class="fin-muted">'+html(period+' · '+data.currency)+
     ' · Select a work package to review its period records. Filtered totals use the selected product’s allocation.</p>'+
+    commitmentEntry('engineering',link,!!rights.engineering&&draft&&!!products.length)+commitmentList(commitments,'engineering',link)+
     (missingRates?'<p class="fin-muted">Some reporting amounts need a period exchange rate. The period records show amounts in their original currencies.</p>':'')+
     (records?table(['Product / specification','Planned hours','Hourly rate','Labor','Travel','Planned cost','Execution status'],
-      records,'Engineering work packages'):'<p>No engineering work package is recorded for this scope.</p>'))};
+      records,'Engineering work packages'):commitments.length?'':'<p>No engineering work package is recorded for this scope.</p>'))};
 }
 
 export type PrototypeView='quotes'|'delivery'|'records';
@@ -226,7 +246,8 @@ export function prototypePage(data:Workspace,scope:PrototypeScope,link:Link,peri
     return {summary:'',body:panel(group.title,basis+china+detail+coverage)};
   }
   const scopeLabel=scope.period?periodLabel(scope.period):'All forecast periods';
-  const groupCell=(item:typeof model.groups[number])=>'<th scope="row">'+financeUrl(link('prototypes','',{prototypeGroup:item.key}),
+  const groupCell=(item:typeof model.groups[number])=>'<th scope="row" data-case-records="'+html(JSON.stringify(item.items.map(record=>record.key)))+'">'+
+    financeUrl(link('prototypes','',{prototypeGroup:item.key}),
     item.title,'prototype-group-'+item.key)+'<small class="fin-state">'+
     html((scope.product?[scope.product]:item.products).map(productLabel).join(', '))+'</small></th>';
   if(scope.view==='delivery'){
@@ -279,11 +300,13 @@ export function validationPage(data:Workspace,scope:ValidationScope,link:Link,pe
   const reporting=(value:string|null,code=data.currency)=>value===null?null:engineeringMoney(data,value,code);
   const panel=engineeringPanel;
   if(scope.source){
+    const details=commitmentDetails(data,'validation',scope.source,link,periods,!!rights.validation&&draft);
+    if(details)return {summary:'',body:details};
     const row=data.rows.find(item=>[item.key,'edit-'+item.key,'actual-'+item.key].includes(scope.source));
     if(!row)return {summary:'',body:''};
     const handoff='<div class="fin-actions">'+financeUrl(link('prototypes'),'Prototype Batches')+'</div>';
     return {summary:'',body:'<section class="fin-panel">'+renderDetails(row,link,periodLabel,productLabel,row.originalCurrency,!!rights.validation&&draft,
-      data.currency)+handoff+'</section>'};
+      data.currency,commitmentFor(data,row))+handoff+'</section>'};
   }
   if(scope.view==='records')return {summary:'',body:developmentPage(data,'validation','',link,periods,products,rights,draft,dictionary)};
   const model=data.validation!;
@@ -334,7 +357,7 @@ export function validationPage(data:Workspace,scope:ValidationScope,link:Link,pe
         '<p class="fin-muted">PV travel in the full source quote · '+html(group.coverage.pvTravel.source)+' · '+
         html(group.coverage.pvTravel.amount===null?'Not quoted':reporting(group.coverage.pvTravel.amount,'CNY')+' CNY')+'</p>':'');
     const related=group.row?'<div class="fin-actions">'+financeUrl(link('validation','',{validationView:'coverage',validationPhase:null}),'Certification & coverage')+
-      financeUrl(link('prototypes','',{prototypeGroup:'dv-'+group.row}),'Separately quoted samples')+'</div>':'';
+      financeUrl(link('prototypes','',{prototypeGroup:'dv-'+group.row}),'Separately quoted samples','validation-separately-quoted-samples')+'</div>':'';
     return {summary:'',body:panel(group.title,'<p class="fin-muted">'+html(context)+'</p>'+quoteNotes+
       table(['Occurrence period','Phase','Cost record','Source','Net payable','Occurrence evidence'],rows,'Validation period cost records')+related)};
   }
@@ -345,9 +368,10 @@ export function validationPage(data:Workspace,scope:ValidationScope,link:Link,pe
   const summary='<div class="fin-metrics fin-overview-metrics" aria-label="Validation summary">'+cards.map(([label,amount,code])=>
     '<section class="fin-metric"><div class="fin-metric-label">'+html(label)+'</div><div class="fin-summary-value"><strong class="fin-value">'+
     html(reporting(amount,code!)??'—')+'</strong></div><small class="fin-state">'+html(code+' · '+period)+'</small></section>').join('')+'</div>';
-  const rows=model.groups.map(item=>{
+  const rows=model.groups.filter(item=>!data.commitments.some(plan=>plan.key===item.key)).map(item=>{
     const href=link('validation','',{validationGroup:item.key});
-    return '<tr><th scope="row">'+financeUrl(href,item.title,'validation-package-'+item.key)+
+    return '<tr><th scope="row" data-case-records="'+html(JSON.stringify(item.items.map(record=>record.key)))+'">'+
+      financeUrl(href,item.title,'validation-package-'+item.key)+
       '<small class="fin-state">'+scopeLabel(item)+'</small></th>'+
       (columns.length?columns.map(({phase,currency})=>{
         const amount=item.phases.find(row=>row.phase===phase)?.amount??null;
@@ -359,11 +383,28 @@ export function validationPage(data:Workspace,scope:ValidationScope,link:Link,pe
   const quoteNote=model.hasQuoteBasis?'<p class="fin-muted">Europe DV is shown before the quote factor. The forecast total applies the factor and version exchange rates. Separately quoted samples stay in Prototypes.</p>':'';
   const missingRate=model.groups.some(item=>item.total===null)?
     '<p class="fin-muted">An exchange rate is required for one or more reporting amounts. Original currencies remain available in the cost records.</p>':'';
+  const commitments=data.commitments.filter(plan=>!scope.period||plan.occurrenceIncomplete||plan.lines.some(line=>line.period===scope.period));
   return {summary,body:panel('Validation by specification and stage','<p class="fin-muted">'+html(period+' · Reporting currency '+data.currency)+
-    ' · Select a phase amount or specification to open its cost records.</p>'+quoteNote+missingRate+(rows?
+    ' · Select a phase amount or specification to open its cost records.</p>'+commitmentEntry('validation',link,!!rights.validation&&draft&&!!products.length)+
+    commitmentList(commitments,'validation',link)+
+    quoteNote+missingRate+(rows?
     table(['Product / specification',...(columns.length?columns.map(phase=>validationPhaseNames[phase.phase]+' ('+phase.currency+')'):['Phase']),
       'Independent forecast ('+data.currency+')','Test report / certificate'],rows,'Validation test packages','fin-validation-table'):
-    '<p>No validation forecast is recorded for this scope. '+financeUrl(link('validation','',{validationView:'records'}),'Open cost records')+'</p>'))};
+    commitments.length?'':'<p>No validation forecast is recorded for this scope. '+financeUrl(link('validation','',{validationView:'records'}),'Open cost records')+'</p>'))};
+}
+
+function coverageFields(data:Workspace,cost:DevelopmentCost|undefined,periods:Item[],period:string,product:string) {
+  const allocations=cost?.allocations??[{productKey:product,share:'1'}];
+  const assigned=new Map(cost?.coverage.map(row=>[row.provider,row.quantity]));
+  const relevant=(pkg:Workspace['packages'][number])=>assigned.has(pkg.key)||
+    Number(pkg.quantity)>0&&pkg.period===period&&(cost?.stage!=='PV'||pkg.stage==='DV')&&
+    pkg.allocations.length===allocations.length&&pkg.allocations.every(row=>allocations.some(item=>
+      item.productKey===row.productKey&&Number(item.share)===Number(row.share)));
+  const fields=(items:Workspace['packages'])=>items.map(pkg=>decimal('coverage:'+pkg.key,
+    pkg.title+' · '+pkg.ref+' · '+(periods.find(p=>p.key===pkg.period)?.label??pkg.period),assigned.get(pkg.key)??'',false)).join('');
+  const priority=data.packages.filter(relevant),other=data.packages.filter(pkg=>!relevant(pkg));
+  return '<fieldset><legend>Covered quantities by paying package</legend>'+fields(priority)+
+    (other.length?'<details data-coverage-more><summary>Other available packages ('+other.length+')</summary>'+fields(other)+'</details>':'')+'</fieldset>';
 }
 
 function editCost(data:Workspace,module:DevelopmentModule,cost:DevelopmentCost|undefined,periods:Item[],products:Item[],period:string,product:string,currency:string,
@@ -384,8 +425,7 @@ function editCost(data:Workspace,module:DevelopmentModule,cost:DevelopmentCost|u
     textField('reference','Evidence reference',cost?.reference,240)+textField('allocationBasis','Allocation basis',cost?.allocationBasis,240)+
     '<fieldset><legend>Product shares (total 1)</legend>'+products.map(item=>decimal('allocation:'+item.key,item.label,
       cost?.allocations.find(a=>a.productKey===item.key)?.share??(!cost&&item.key===product?'1':''),false)).join('')+'</fieldset>'+
-    (module!=='engineering'&&data.packages.length?'<fieldset><legend>Covered quantities by paying package</legend>'+
-      data.packages.map(pkg=>decimal('coverage:'+pkg.key,pkg.title+' · '+pkg.ref,cost?.coverage.find(link=>link.provider===pkg.key)?.quantity??'',false)).join('')+'</fieldset>':'')+
+    (module!=='engineering'&&data.packages.length?coverageFields(data,cost,periods,cost?.period??period,product):'')+
     select('method','Customer responsibility',entries(recoveryLabel),cash?.method??'none')+
     decimal('recovery','Recovery amount / rate',cash&&cash.method!=='none'?cash.amount:'',false)+
     select('recovery-product','Piece-price recovery product',products,cash?.method==='piece_price'?cash.productKey:product)+
@@ -409,13 +449,17 @@ export function developmentEditor(data:Workspace,module:DevelopmentModule,source
       eligible.filter(row=>String(form.get('change:'+row.key)).trim()).map(row=>({collection:'development',action:'quantity',key:row.key,quantity:form.get('change:'+row.key)})));
   }
   if(!rights[module])return;
+  if(module!=='prototypes'){
+    const plan=commitmentEditor(data,module,source,periods,products,period,product,data.lockedPeriods);
+    if(plan)return plan;
+  }
   const row=data.rows.find(item=>'edit-'+item.key===source||'actual-'+item.key===source);
   if(row&&source.startsWith('actual-')){
     return wrap('Record execution · '+row.cost.title,'<p>For each event, enter the amount, date and evidence. Leave events awaiting evidence blank.</p>'+
       '<label>Posting currency<select name="currency">'+currencyOptions(data.currencies,row.actualCurrency)+'</select></label>'+
       factTypes.filter(kind=>kind!=='receipt'||row.cost.recovery.method!=='none').map(kind=>{
         const fact=row.actual?.[kind];
-        const fallback=kind==='incurred'?row.cost.period:kind==='payment'?row.cost.paymentPeriod:row.cost.recovery.method!=='none'?row.cost.recovery.receiptPeriod:row.cost.period;
+        const fallback=kind==='incurred'?row.cost.period:kind==='payment'?row.cost.paymentPeriod??row.cost.period:row.cost.recovery.method!=='none'?row.cost.recovery.receiptPeriod:row.cost.period;
         return '<fieldset><legend>'+factLabels[kind]+'</legend>'+decimal(kind+'-amount','Amount',fact?.amount,false)+
           select(kind+'-period','Period',periods,fact?.period??fallback)+field(kind+'-date','Date',fact?.date,'type="date"')+
           field(kind+'-reference','Evidence',fact?.reference,'maxlength="240"')+'</fieldset>';
@@ -427,7 +471,7 @@ export function developmentEditor(data:Workspace,module:DevelopmentModule,source
         return {collection:'development',action:'actual',key:row.key,currency:form.get('currency'),record};
       });
   }
-  if(source!=='new'&&(!row||row.actual))return;
+  if(source!=='new'&&(!row||row.actual||row.commitmentKey))return;
   const original=row?.cost;
   return wrap(original?'Edit forecast · '+original.title:'New development cost',editCost(data,module,original,periods,products,defaultPeriod,
     product||products[0]?.key,row?.originalCurrency??data.currency,row?.quoteBundle),form=>{

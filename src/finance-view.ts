@@ -105,10 +105,12 @@ const supplemental:Dictionary['metrics']={
   residual:{en:"Unexplained residual",zh:"未解释残差",definition:"版本总差扣除所有已归因的精确金额后仍剩余的部分。"},
   display_rounding:{en:"Display rounding",zh:"显示舍入差",definition:"币种精度下各行舍入金额合计与以完整精度计算后舍入的总差之间的差异。"},
   'p08.vehicles':{en:'Vehicle demand',zh:'车辆需求',definition:'所选市场和期间预计生产的车辆数。'},
+  'p08.planned_volume':{en:'Entered forecast volume',zh:'直接录入销量',definition:'按件录入的市场销量，用于该年度销售预测。'},
   'p08.configuration':{en:'Configuration rate',zh:'配置率',definition:'使用本项目产品的车辆比例。'},
   'p08.units_per_vehicle':{en:'Units per vehicle',zh:'单车用量',definition:'装配本产品的每辆车所需数量。'},
   'p08.sales_price':{en:'Selling price',zh:'售价',definition:'该市场的单件售价，计算时按版本汇率转换。'},
   'p08.annual_reduction':{en:'Annual price reduction',zh:'年降',definition:'相对上一年度有效报价的降幅，输入比例小数。'},
+  'p08.future_annual_reduction':{en:'Annual reduction from next year',zh:'次年起年降',definition:'从次年起按上一年度有效价计算。遇到新的独立报价时，以新报价为起点。'},
   'p08.part_quantity':{en:'Quantity per product',zh:'零件用量',definition:'装配一件产品消耗的该零件数量。'},
   'p08.part_price':{en:'Supplier unit price',zh:'供应商单价',definition:'供应商以报价币种提供的单件零件价格。'},
   'p08.landed_adjustment':{en:'Landed adjustment per part',zh:'单件落地调整',definition:'货币换算后，每个零件归属的运费、关税及其他落地调整。'},
@@ -271,10 +273,13 @@ export const financeUrl=(href:string,label:string,id='')=>'<a class="fin-link" d
 export const scopeFor=(report:FinanceReport|null,product:string)=>!report?null:product?Object.hasOwn(report.products,product)?report.products[product]:null:report;
 export const rowFor=(data:FinanceReport|null,product:string,period:string)=>data?scopeFor(data,product)?.periodic[data.periods.findIndex(option=>option.key===period)]:undefined;
 
-export function cashChart(container:HTMLElement,series:{name:string;values:(number|null)[];bars?:boolean}[],labels:string[],currency:string,useThousands=false) {
+export function cashChart(container:HTMLElement,series:{name:string;values:(number|null)[];bars?:boolean;reference?:boolean}[],
+  labels:string[],currency:string,useThousands=false,inspect?:(index:number|null,event?:PointerEvent)=>void) {
   const canvas=container.querySelector('canvas')!;
   const surface=canvas.getContext('2d');
   if(!surface)return ()=>{};
+  const barCount=series.filter(item=>item.bars).length,controller=new AbortController();
+  let centers:number[]=[];
   function draw() {
     if(!surface)return;
     const width=canvas.clientWidth,height=canvas.clientHeight,dpr=devicePixelRatio||1;
@@ -289,7 +294,10 @@ export function cashChart(container:HTMLElement,series:{name:string;values:(numb
     surface.font=style.getPropertyValue('--ds-meta').trim()+' '+style.fontFamily;
     const left=useThousands?Math.max(63,...tickLabels.map(({label})=>Math.ceil(surface.measureText(label).width)+12)):63;
     const top=20,bottom=height-34,right=width-18;
-    const x=(index:number)=>left+(right-left)*(labels.length===1?0.5:index/(labels.length-1));
+    const groupWidth=Math.min(barCount>1?52:30,(right-left)/Math.max(1,labels.length)*.55);
+    const inset=barCount>1?groupWidth/2:0;
+    const x=(index:number)=>left+inset+(right-left-inset*2)*(labels.length===1?0.5:index/(labels.length-1));
+    centers=labels.map((_,index)=>x(index));
     const y=(value:number)=>bottom-(value-min)/range*(bottom-top);
     surface.textAlign='right';surface.textBaseline='middle';
     for(const {value,label} of tickLabels) {
@@ -300,18 +308,27 @@ export function cashChart(container:HTMLElement,series:{name:string;values:(numb
     surface.textAlign='center';
     const step=Math.ceil(labels.length/(width<500?4:8));
     labels.forEach((label,index)=>{if(index%step===0||(labels.length-1)%step>1&&index===labels.length-1)surface.fillText(label,x(index),height-14);});
-    series.forEach(({values,bars},j)=>{
+    let nextBar=0;
+    series.forEach(({values,bars,reference},j)=>{
       if(bars){
-        const barWidth=Math.min(30,(right-left)/Math.max(1,labels.length)*.55),zero=y(0);
+        const gap=barCount>1?4:0,barWidth=(groupWidth-gap)/barCount,zero=y(0);
+        const offset=nextBar++*(barWidth+gap)-groupWidth/2;
         const positive=style.getPropertyValue('--ds-success').trim(),negative=style.getPropertyValue('--ds-chart-negative').trim();
         values.forEach((value,i)=>{
           if(value===null||value===0||!Number.isFinite(value))return;
-          surface.fillStyle=value>0?positive:negative;
-          surface.fillRect(x(i)-barWidth/2,Math.min(y(value),zero),barWidth,Math.abs(y(value)-zero));
+          const start=Math.min(y(value),zero),height=Math.abs(y(value)-zero);
+          if(reference){
+            surface.strokeStyle=colors[0];surface.lineWidth=1;
+            surface.strokeRect(x(i)+offset,start,barWidth,height);
+          }else{
+            surface.fillStyle=value>0?positive:negative;
+            surface.fillRect(x(i)+offset,start,barWidth,height);
+          }
         });
         return;
       }
-      surface.strokeStyle=colors[j];surface.fillStyle=colors[j];surface.setLineDash(j?[ ]:[5,4]);surface.lineWidth=2;
+      const dashed=reference??j===0;
+      surface.strokeStyle=colors[dashed?0:1];surface.fillStyle=colors[dashed?0:1];surface.setLineDash(dashed?[5,4]:[]);surface.lineWidth=2;
       surface.beginPath();let started=false;
       values.forEach((value,i)=>{if(value===null||!Number.isFinite(value)){started=false;return;}
         if(started)surface.lineTo(x(i),y(value));else surface.moveTo(x(i),y(value));started=true;});
@@ -319,9 +336,24 @@ export function cashChart(container:HTMLElement,series:{name:string;values:(numb
       values.forEach((value,i)=>{if(value===null||!Number.isFinite(value))return;surface.beginPath();surface.arc(x(i),y(value),3,0,Math.PI*2);surface.fill();});
     });
   }
-  canvas.setAttribute('aria-label',series.map(item=>item.name).join(' and ')+', '+currency+'. Exact values are in the Project Returns table.');
+  if(inspect) {
+    const show=(event:PointerEvent)=>{
+      if(!centers.length)return;
+      const offset=event.clientX-canvas.getBoundingClientRect().left;
+      const closest=centers.reduce((best,point,index)=>Math.abs(point-offset)<Math.abs(centers[best]-offset)?index:best,0);
+      inspect(closest,event);
+    };
+    const options={signal:controller.signal};
+    canvas.addEventListener('pointermove',event=>{if(event.pointerType==='mouse')show(event);},options);
+    canvas.addEventListener('pointerdown',show,options);
+    canvas.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse')inspect(null);},options);
+    document.addEventListener('pointerdown',event=>{if(event.target!==canvas)inspect(null);},options);
+    document.addEventListener('keydown',event=>{if(event.key==='Escape')inspect(null);},options);
+  }
+  canvas.setAttribute('aria-label',series.map(item=>item.name).join(' and ')+', '+currency+
+    (inspect?'. Exact values are in Period values below.':'. Exact values are in the Project Returns table.'));
   const resize=new ResizeObserver(draw);resize.observe(canvas);draw();
   const theme=new MutationObserver(draw);
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-  return ()=>{resize.disconnect();theme.disconnect();};
+  return ()=>{resize.disconnect();theme.disconnect();controller.abort();};
 }

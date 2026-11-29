@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {financeKey,fixedDecimal} from './finance-contracts.ts';
+import {financeKey,fixedDecimal,sharedDemandMetric} from './finance-contracts.ts';
 import type {FinanceInput,FinanceSnapshot,FinanceSource,FixedDecimal} from './finance-contracts.ts';
 import type {CalculationBuilder,Value} from './finance-calculation-types.ts';
 import {Decimal,ONE,ZERO,sum} from './finance-decimal.ts';
@@ -9,10 +9,12 @@ import {invalid} from './contracts.ts';
 export const BUSINESS_VERSION='P08.1';
 export const businessFields={
   vehicles:['commercial','Vehicle demand','vehicles','quantity'],
+  planned_volume:['commercial','Entered forecast volume','pieces','quantity'],
   configuration:['commercial','Configuration rate','fraction','rate'],
   units_per_vehicle:['commercial','Units per vehicle','pieces/vehicle','quantity'],
   sales_price:['commercial','Selling price','unit','unit_price'],
   annual_reduction:['commercial','Annual price reduction','fraction','rate'],
+  future_annual_reduction:['commercial','Annual reduction from next year','fraction','rate'],
   part_quantity:['bom','Quantity per product','parts/piece','quantity'],
   part_price:['bom','Supplier unit price','unit','unit_price'],
   landed_adjustment:['bom','Landed adjustment per part','unit','unit_price'],
@@ -26,7 +28,7 @@ export const businessFields={
   allocation:['factory','Division allocation','money','money']
 } as const;
 export type BusinessField=keyof typeof businessFields;
-export type BusinessInput=FinanceInput&{conversion:FinanceInput['conversion']&{businessField:BusinessField;businessGroup:string;label:string;origin?:FixedDecimal;marketSlot?:number;assetKey?:string}};
+export type BusinessInput=FinanceInput&{conversion:FinanceInput['conversion']&{businessField:BusinessField;businessGroup:string;label:string;origin?:FixedDecimal;marketSlot?:number;assetKey?:string;toolingAssetKey?:string}};
 export const isBusiness=(row:FinanceInput):row is BusinessInput=>row.metricKey.startsWith('p08.')&&Object.hasOwn(businessFields,row.metricKey.slice(4));
 export const hasBusinessModel=(snapshot:FinanceSnapshot)=>snapshot.inputs.some(isBusiness);
 export const archived=(s:FinanceSnapshot)=>s.policy.rules.importFormat==='cqa-import-P05.1';
@@ -153,22 +155,27 @@ export function businessInputs(s:FinanceSnapshot):BusinessInput[] {
 
 export function validateBusinessChange(s:FinanceSnapshot,row:BusinessInput,value:FixedDecimal,currency?:string) {
   const field=row.conversion.businessField,q=Decimal.from(value);
+  if(row.module==='commercial'&&s.periods.some(p=>p.key===row.periodKey&&p.metadata.salesForecastClosed===true))
+    invalid('Reopen the sales forecast year before editing its inputs.');
   if(row.conversion.referenceOnly)invalid('This archival row is reference only. A confirmed quantity, quote, currency and FX basis are required.');
   if(field!=='landed_adjustment'&&q.n<0n)invalid('Enter a nonnegative business value.');
   if(field==='vehicles'&&q.d!==1n)invalid('Vehicle demand must be a whole count.');
-  if(['configuration','annual_reduction','scrap','warranty'].includes(field)&&q.cmp(ONE)>0)invalid('Enter a fraction from 0 to 1.');
-  if(field==='annual_reduction'&&q.cmp(ONE)===0)invalid('Annual price reduction must be below 100%.');
+  if(field==='planned_volume'&&q.d!==1n)invalid('Forecast volume must be a whole number of pieces.');
+  if(['configuration','annual_reduction','future_annual_reduction','scrap','warranty'].includes(field)&&q.cmp(ONE)>0)invalid('Enter a fraction from 0 to 1.');
+  if((field==='annual_reduction'||field==='future_annual_reduction')&&q.cmp(ONE)===0)invalid('Annual price reduction must be below 100%.');
   if(currency!==undefined&&(!row.currency||archived(s)&&!['part_price','sales_price'].includes(field)||!Object.hasOwn(s.policy.currencyScales,currency)))invalid('Source currency must be configured for this version.');
   const quoteCurrency=currency??row.currency;
   if(quoteCurrency&&!businessFx(s,quoteCurrency,row.periodKey))invalid('Missing approved FX for '+quoteCurrency+' in '+row.periodKey+'.');
 }
 
 export const isBusinessSource=(source:FinanceSource)=>source.system==='p08_business_entry'&&/^p08-entry:[a-f0-9]{24}$/.test(source.key);
-export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,periods:string[]):BusinessInput[] {
+export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,periods:string[],replacing:BusinessInput[]=[],forecastInput=false):BusinessInput[] {
   const type=raw.recordType;
   if(!['commercial','bom','factory'].includes(String(type)))invalid('Unknown business record type.');
   if(!archived(s)&&s.policy.rules.model!=='manufacturing')invalid('Business inputs require a manufacturing forecast.');
-  if(Object.keys(raw).some(key=>!['collection','recordType','productKey','marketKey','reference','partNumber','assetKey','currency','values'].includes(key)))invalid('Unknown business record field.');
+  const recordFields=['collection','recordType','productKey','marketKey','reference','partNumber','assetKey','currency','values'];
+  if(type==='bom')recordFields.push('partName','supplier','partUnit','toolingCurrency');
+  if(Object.keys(raw).some(key=>!recordFields.includes(key)))invalid('Unknown business record field.');
   if(archived(s)&&type!=='bom')invalid('Use the mapped source rows to edit archived commercial and factory schedules.');
   const product=financeKey(raw.productKey);
   const market=raw.marketKey===null?null:financeKey(raw.marketKey);
@@ -177,7 +184,7 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   if(market&&!s.markets.some(m=>m.key===market&&(!m.metadata.productKey||m.metadata.productKey===product)))invalid('The market is outside this product.');
   const part=typeof raw.partNumber==='string'?raw.partNumber.trim():'';
   if(type==='bom'&&(!part||part.length>100))invalid('Enter a stable part number of 1–100 characters.');
-  if(typeof raw.reference!=='string'||!raw.reference.trim()||raw.reference.length>200)invalid('Enter the quote or planning reference.');
+  if(typeof raw.reference!=='string'||(!forecastInput&&!raw.reference.trim())||raw.reference.length>200)invalid('Enter the quote or planning reference.');
   const reference=String(raw.reference).trim();
   const values=raw.values;
   if(!values||typeof values!=='object'||Array.isArray(values))invalid('Enter the business record values.');
@@ -185,14 +192,32 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   if(!entries.length||entries.some(([key])=>!Object.hasOwn(businessFields,key)||businessFields[key as BusinessField][0]!==type))invalid('A business record has fields outside its module.');
   const fields=new Set(entries.map(([field])=>field));
   const required=type==='commercial'?['vehicles','configuration','units_per_vehicle']:type==='bom'?['part_quantity','part_price','landed_adjustment']:[];
-  if(required.some(key=>!fields.has(key))||type==='commercial'&&fields.has('sales_price')===fields.has('annual_reduction'))invalid('Complete the required fields and use one selling price or annual reduction.');
+  const fixed=fields.has('sales_price'),reduced=fields.has('annual_reduction');
+  if((!forecastInput&&(required.some(key=>!fields.has(key))||type==='commercial'&&fixed===reduced))||
+    fixed&&reduced||fields.has('future_annual_reduction')&&(!forecastInput||!fixed))
+    invalid('Complete the required fields and use one selling price or annual reduction.');
   if(periods.includes(s.policy.cashFlowOriginPeriod)&&type!=='factory')invalid('Commercial and BOM entries require an operating period.');
   const currency=String(raw.currency??(archived(s)?'CNY':s.currency));
   if(!Object.hasOwn(s.policy.currencyScales,currency))invalid('Select a configured currency.');
-  const assetKey=fields.has('tooling')?financeKey(raw.assetKey):undefined;
-  if(assetKey&&(periods.length!==1||businessInputs(s).some(row=>row.conversion.assetKey===assetKey)))invalid('Supplier tooling requires one period and a unique asset reference.');
+  const knownRows=businessInputs(s);
+  const assetKey=fields.has('tooling')||type==='bom'&&raw.assetKey!==undefined?financeKey(raw.assetKey):undefined;
+  const existingQuote=assetKey&&knownRows.find(row=>row.conversion.businessField==='tooling'&&row.conversion.assetKey===assetKey);
+  if(fields.has('tooling')&&(periods.length!==1||existingQuote))invalid('Supplier tooling requires one period and a unique asset reference.');
+  if(assetKey&&!fields.has('tooling')&&!existingQuote)invalid('Select an existing supplier tooling quote for this asset reference.');
+  const toolingCurrency=String(raw.toolingCurrency??currency);
+  if(!Object.hasOwn(s.policy.currencyScales,toolingCurrency))invalid('Select a configured tooling currency.');
+  const partMetadata:Record<string,unknown>={partNumber:part,archiveContribution:'0',...(assetKey?{toolingAssetKey:assetKey}:{})};
+  for(const field of ['partName','supplier','partUnit']){
+    const value=raw[field];
+    if(value===undefined)continue;
+    if(typeof value!=='string'||value.trim().length>(field==='partUnit'?30:120))return invalid('Enter a valid BOM '+field+'.');
+    if(value.trim())partMetadata[field]=value.trim();
+  }
   const group=type==='commercial'?'sales:'+product+':'+market:type==='factory'?'factory:'+product:'part:new:'+product+':'+market+':'+businessSlug(part.toLowerCase());
-  const known=businessInputs(s);
+  const replacedKeys=new Set(replacing.map(row=>row.key));
+  const known=knownRows.filter(row=>!replacedKeys.has(row.key));
+  const previousKeys=[...new Set(replacing.map(row=>row.sourceKey))].sort();
+  const previousSource=previousKeys.length===1?s.sources.find(source=>source.key===previousKeys[0]):undefined;
   const candidate:BusinessInput[]=[];
   for(const period of periods) {
     const existing=known.filter(row=>row.productKey===product&&row.periodKey===period&&
@@ -204,37 +229,152 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
       const previous=s.periods.find(p=>p.metadata.ordinal===ordinal-1)?.key;
       if(!known.some(row=>row.conversion.businessGroup===group&&row.periodKey===previous)&&!candidate.some(row=>row.periodKey===previous))invalid('A price reduction requires a quote or reduction in the previous period.');
     }
-    const key='p08-entry:'+businessSlug(group+':'+period);
-    const source:FinanceSource={key,system:'p08_business_entry',externalKey:reference,fingerprint:null,sheet:null,cell:null,owner:'Finance business entry',
+    const identity=replacing.length?JSON.stringify([group,period,reference,previousKeys]):group+':'+period;
+    const key='p08-entry:'+businessSlug(identity);
+    const sameReference=previousSource&&(previousSource.metadata.pendingReference===true?!reference:previousSource.externalKey===reference);
+    const source:FinanceSource=sameReference?previousSource:{key,system:'p08_business_entry',externalKey:reference||'Source pending',fingerprint:null,sheet:null,cell:null,owner:'Finance business entry',
       observation:'budget',mappingStatus:'mapped',originalCurrency:null,originalUnit:'business assumptions',originalPeriod:period,
-      effectiveFrom:s.asOf,effectiveTo:null,metadata:{businessGroup:group}};
+      effectiveFrom:s.asOf,effectiveTo:null,metadata:{businessGroup:group,...(!reference?{pendingReference:true}:{}),...(previousKeys.length?{previousSourceKeys:previousKeys}:{})}};
     const label=type==='bom'?part:type==='commercial'?s.markets.find(m=>m.key===market)!.label:s.products.find(p=>p.key===product)!.label;
     for(const [name,value] of entries) {
       const field=name as BusinessField,normalized=fixedDecimal(value);
       const qty=Decimal.from(normalized);
       const row=makeBusinessInput(s,{field,group,label,product,market,period,source,value:qty,
-        currency:field==='part_price'||field==='sales_price'||field==='tooling'||raw.recordType==='factory'?currency:undefined,
-        metadata:{...(type==='bom'?{partNumber:part,archiveContribution:'0'}:{}),...(field==='tooling'?{assetKey}:{})}});
+        currency:field==='tooling'?toolingCurrency:field==='part_price'||field==='sales_price'||raw.recordType==='factory'?currency:undefined,
+        metadata:{...(forecastInput?{forecastInput:true}:{}),...(type==='bom'?partMetadata:{}),...(field==='tooling'?{assetKey}:{})}});
       if(row.valueKind==='money'&&qty.cmp(Decimal.from(row.value))!==0)invalid('Currency amount exceeds the configured money precision.');
       validateBusinessChange(s,row,normalized);
       candidate.push(row);
     }
-    if(s.sources.some(row=>row.key===source.key))invalid('The business source already exists.');
-    s.sources.push(source);
+    if(source!==previousSource) {
+      if(s.sources.some(row=>row.key===source.key))invalid('The business source already exists.');
+      s.sources.push(source);
+    }
   }
   s.inputs.push(...candidate);
   return candidate;
 }
 
-export function businessValue(b:CalculationBuilder,row:BusinessInput):Value {
+export function applyCommercialSchedule(s:FinanceSnapshot,raw:unknown[],selected:string[],allowUnchanged=false) {
+  if(archived(s)||s.policy.rules.model!=='manufacturing')invalid('Use a native manufacturing draft for annual forecast entry.');
+  const periods=[...s.periods].sort((a,b)=>Number(a.metadata.ordinal)-Number(b.metadata.ordinal));
+  const order=new Map(periods.map((period,index)=>[period.key,index]));
+  const identities=new Set<string>();
+  const rows=raw.map(item=>{
+    if(!item||typeof item!=='object'||Array.isArray(item))invalid('Enter an annual forecast record.');
+    const row=item as Record<string,unknown>;
+    if(row.collection!=='commercial'||Object.keys(row).some(key=>!['collection','action','productKey','marketKey','periodKey','reference','currency','values','useCalculatedVolume','forecastInput','sharedDemandKey'].includes(key))||
+      Object.hasOwn(row,'forecastInput')&&row.forecastInput!==true)
+      invalid('Submit annual forecast records in a separate changeSet.');
+    if(Object.hasOwn(row,'useCalculatedVolume')&&(row.useCalculatedVolume!==true||!row.values||typeof row.values!=='object'||Object.hasOwn(row.values,'planned_volume')))
+      invalid('Choose either entered volume or calculated volume.');
+    const product=financeKey(row.productKey),market=financeKey(row.marketKey),period=financeKey(row.periodKey);
+    if(!selected.includes(period)||period===s.policy.cashFlowOriginPeriod)invalid('Select an operating period within the effective range.');
+    if(periods[order.get(period)!]?.metadata.salesForecastClosed===true)
+      invalid('Reopen the sales forecast year before editing forecast assumptions.');
+    if(row.action!=='add'&&row.action!=='update')invalid('Choose whether to add or update this annual forecast.');
+    const identity=JSON.stringify([product,market,period]);
+    if(identities.has(identity))invalid('Duplicate annual forecast for this product, market and period.');
+    identities.add(identity);
+    return {row,product,market,period,index:order.get(period)!};
+  }).sort((a,b)=>a.index-b.index);
+  type Change={before:BusinessInput|null;after:BusinessInput|null;referenceBefore:string|null;referenceAfter:string|null};
+  const changes:Change[]=[];
+  for(const {row,product,market,period,index} of rows) {
+    const group='sales:'+product+':'+market;
+    const current=s.inputs.filter(isBusiness).filter(input=>input.module==='commercial'&&input.productKey===product&&input.marketKey===market);
+    const previous=current.filter(input=>input.periodKey===period&&input.conversion.businessGroup===group);
+    const sourceCount=s.sources.length;
+    try {
+      if((row.action==='update')!==!!previous.length)invalid('This annual forecast changed. Reload and review the record.');
+      if(previous.some(input=>input.conversion.referenceOnly))invalid('This forecast source is reference only.');
+      if(typeof row.currency!=='string'||!Object.hasOwn(s.policy.currencyScales,row.currency))invalid('Select a configured currency.');
+      if(row.values&&typeof row.values==='object'&&Object.hasOwn(row.values,'annual_reduction')) {
+        let inherited:BusinessInput|undefined;
+        for(let i=index-1;i>=0;i--) {
+          const prior=current.filter(input=>input.periodKey===periods[i].key&&input.conversion.businessGroup===group);
+          inherited=prior.find(input=>input.conversion.businessField==='sales_price');
+          if(inherited||!prior.some(input=>input.conversion.businessField==='annual_reduction'))break;
+        }
+        if(!inherited?.currency||!businessFx(s,inherited.currency,inherited.periodKey))invalid('A price reduction requires an effective quote in the previous period.');
+        if(row.currency!==inherited?.currency)invalid('Use the previous effective quote currency for an annual reduction.');
+      }
+      let values=row.values;
+      let forecastInput=row.forecastInput===true;
+      const previousDemand=previous.find(input=>input.conversion.businessField==='configuration')?.conversion.sharedDemandKey;
+      const demandKey=Object.hasOwn(row,'sharedDemandKey')?row.sharedDemandKey:previousDemand;
+      if(demandKey!=null){
+        const demand=s.inputs.find(input=>input.key===financeKey(demandKey)&&input.metricKey===sharedDemandMetric);
+        if(!demand||demand.marketKey!==market||demand.periodKey!==period)
+          invalid('The shared demand must belong to this market and year.');
+        if(!values||typeof values!=='object'||Array.isArray(values)||!Object.hasOwn(values,'configuration')||
+          Object.hasOwn(values,'vehicles')||Object.hasOwn(values,'planned_volume'))
+          invalid('Use Forecast volume to change a linked forecast. Shared demand and local volume inputs cannot be combined.');
+      }
+      const future=previous.find(input=>input.conversion.businessField==='future_annual_reduction');
+      if(!forecastInput&&future&&values&&typeof values==='object'&&!Array.isArray(values)&&Object.hasOwn(values,'sales_price')&&
+        !Object.hasOwn(values,'future_annual_reduction')){
+        // Legacy source and batch clients cannot express the forward rule when updating an independent quote.
+        values={...values,future_annual_reduction:future.value};forecastInput=true;
+      }
+      const entered=previous.find(input=>input.conversion.businessField==='planned_volume');
+      if(entered&&!demandKey&&!row.useCalculatedVolume&&values&&typeof values==='object'&&!Array.isArray(values)&&!Object.hasOwn(values,'planned_volume')){
+        // Older clients send complete pricing records without the optional volume. Preserve it on price-only edits.
+        const submitted=values as Record<string,unknown>;
+        const driversUnchanged=['vehicles','configuration','units_per_vehicle'].every(field=>{
+          const old=previous.find(input=>input.conversion.businessField===field);
+          return old&&Object.hasOwn(submitted,field)&&Decimal.from(fixedDecimal(submitted[field])).cmp(Decimal.from(old.value))===0;
+        });
+        if(driversUnchanged)values={...submitted,planned_volume:entered.value};
+      }
+      const added=addBusinessRecord(s,{collection:'business',recordType:'commercial',productKey:product,marketKey:market,
+        reference:row.reference,currency:row.currency,values},[period],previous,forecastInput);
+      if(demandKey)added.find(input=>input.conversion.businessField==='configuration')!.conversion.sharedDemandKey=demandKey;
+      const old=new Map(previous.map(input=>[input.key,input]));
+      const updated=new Map(added.map(input=>[input.key,input]));
+      const replaced=new Set([...old.keys(),...updated.keys()]);
+      const reference=(input:BusinessInput|null)=>input?s.sources.find(source=>source.key===input.sourceKey)?.externalKey??null:null;
+      const changed:Change[]=[];
+      for(const key of replaced){
+        const before=old.get(key)??null,after=updated.get(key)??null;
+        if(before&&after&&before.sourceKey===after.sourceKey&&before.currency===after.currency&&
+          before.conversion.sharedDemandKey===after.conversion.sharedDemandKey&&Decimal.from(before.value).cmp(Decimal.from(after.value))===0)
+          updated.set(key,before);
+        else {
+          if(after)after.conversion.annualForecastEntry=true;
+          changed.push({before,after,referenceBefore:reference(before),referenceAfter:reference(after)});
+        }
+      }
+      s.inputs.length-=added.length;
+      if(changed.length) {
+        if(row.forecastInput===true){
+          const first=updated.values().next().value;
+          if(first&&first.conversion.forecastInput!==true)updated.set(first.key,{...first,conversion:{...first.conversion,forecastInput:true}});
+        }
+        s.inputs=[...s.inputs.filter(input=>!old.has(input.key)),...updated.values()];
+        changes.push(...changed);
+      } else {
+        s.sources.length=sourceCount;
+      }
+    } catch(error) {
+      invalid((periods[index]?.label??period)+' / '+market+': '+(error instanceof Error?error.message:String(error)));
+    }
+  }
+  if(changes.length>200)invalid('At most 200 changed forecast fields may be submitted together.');
+  if(!changes.length&&!allowUnchanged)invalid('The forecast records already match the saved inputs.');
+  return changes;
+}
+
+export function businessValue(b:CalculationBuilder,row:FinanceInput):Value {
   const id='input:'+row.key;
   const prior=b.values.get(id+':fx')??b.values.get(id+':converted')??b.values.get(id);
   if(prior)return prior;
   const src=b.snapshot.sources.find(source=>source.key===row.sourceKey),q=Decimal.from(row.value);
-  if(row.currency&&!archived(b.snapshot))return b.money({id,sourceKey:row.sourceKey,inputKey:row.key,role:row.conversion.label,
+  const label=String(row.conversion.label??row.metricKey);
+  if(row.currency&&!archived(b.snapshot))return b.money({id,sourceKey:row.sourceKey,inputKey:row.key,role:label,
     unit:row.unit,currency:row.currency,periods:[row.periodKey],value:q.text(),status:'ok',sheet:src?.sheet,cell:src?.cell},q,b.snapshot.currency,row.periodKey);
   const fx=row.currency?businessFx(b.snapshot,row.currency,row.periodKey):null;
-  const input=b.input({id,sourceKey:row.sourceKey,inputKey:row.key,role:row.conversion.label,unit:row.unit,currency:row.currency,
+  const input=b.input({id,sourceKey:row.sourceKey,inputKey:row.key,role:label,unit:row.unit,currency:row.currency,
     periods:[row.periodKey],value:q.text(),status:'ok',sheet:src?.sheet,cell:src?.cell},q);
   if(!row.currency||fx?.rate.cmp(ONE)===0&&!fx.source)return input;
   const fxInput=b.input({id:'fx:'+row.currency+':'+row.periodKey,sourceKey:fx?.source?.key??null,inputKey:fx?.input?.key??null,
@@ -243,12 +383,18 @@ export function businessValue(b:CalculationBuilder,row:BusinessInput):Value {
   return b.calc(id+':converted',row.metricKey,[input,fxInput],([value,rate])=>value.mul(rate),{periods:[row.periodKey],formula:'Quote × source FX'});
 }
 
+export function landedPartCost(count:Decimal,quote:Decimal,clearing:Decimal) {
+  const landed=quote.add(clearing);
+  if(landed.n<0n)throw Error('Landed unit cost cannot be negative.');
+  return count.mul(landed);
+}
+
 export function businessPart(b:CalculationBuilder,period:string,group:string,rows:BusinessInput[],base:string):Value|null {
   const find=(field:BusinessField)=>rows.find(row=>row.conversion.businessField===field);
   const qty=find('part_quantity'),price=find('part_price'),landed=find('landed_adjustment');
   if(!qty||!price||!landed)return null;
   return b.calc('landed:'+period+':'+group,'landed_contribution',[qty,price,landed].map(row=>businessValue(b,row)),
-    ([count,quote,clearing])=>{if(quote.add(clearing).n<0n)throw Error('Landed unit cost cannot be negative.');return count.mul(quote.add(clearing));},
+    ([count,quote,clearing])=>landedPartCost(count,quote,clearing),
     {unit:base+'/piece',currency:base,periods:[period],productScope:[qty.productKey!],formula:'Quantity × (converted quote + landed adjustment per part)'});
 }
 

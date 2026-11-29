@@ -6,7 +6,8 @@ import {join,resolve} from 'node:path';
 import {copyFile,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 
-const index=resolve('.deploy/finance-p14/latest-run.json');
+const index=resolve(process.env.FINANCE_P14_INDEX??'.deploy/finance-p14/latest-run.json');
+const reportsOnly=process.argv.includes('--reports-only');
 const run=JSON.parse(await readFile(index,'utf8')),accounts=JSON.parse(await readFile(run.credentials,'utf8'));
 const base='http://127.0.0.1:'+run.port;
 const evidence='docs/validation/project-finance/P14';
@@ -18,7 +19,7 @@ if(process.argv.includes('--workflows')){
 }
 await mkdir(evidence,{recursive:true});
 const workflows={};
-for(const step of steps){
+for(const step of reportsOnly?[]:steps){
   const rows=JSON.parse(await readFile(join(workflowDir,'p'+step,'browser-checks.json'),'utf8'));
   workflows['P'+step]=rows;
 }
@@ -82,8 +83,26 @@ async function back(page,expected){
   assert.equal(page.url(),expected);
 }
 
-try{
+async function verifyReports(admin){
+  await fromHome(admin,run.scenarios.p08);
+  for(const [section,entry,marker] of [['budget','module-budget','Budget & Versions'],['returns','module-returns','Period Cash Flow'],['compare','dashboard-compare','NPV Bridge']]){
+    const from=admin.url();
+    await root(admin).locator('#'+entry).click();
+    await root(admin).getByRole('heading',{name:marker,exact:true}).first().waitFor();
+    await inspectTerms(admin,'report '+section);
+    check('Overview opens the selected report · '+section,new URL(admin.url()).pathname===business+'/'+section);
+    await back(admin,from);
+  }
+}
+
+async function verify(){
   const admin=await pageFor(accounts.admin);
+  if(reportsOnly){
+    await verifyReports(admin);
+    assert.deepEqual(errors,[]);
+    console.log(checks.join('\n'));
+    return;
+  }
   await fromHome(admin,run.projectId);
   const existingURL=admin.url(),dashboardData=await request(await admin.request.get(api(run.projectId)+'/workspace'));
   check('Existing project loads P05 frozen CQA from the normal home card',dashboardData.baseline.details.id===run.baselineId&&
@@ -128,15 +147,7 @@ try{
     check('Module return restores the same project and filters · '+section,true);
     routes[section]={case:step.toUpperCase(),sourceMarker:marker,refresh:true,return:true};
   }
-  await fromHome(admin,run.scenarios.p08);
-  for(const [section,label,marker] of [['budget','Budget Execution','Budget Execution'],['returns','Project Returns','Period Cash Flow'],['compare','Version Comparison','NPV Bridge']]){
-    const from=admin.url();
-    await root(admin).locator('nav').getByRole('link',{name:label,exact:true}).click();
-    await root(admin).getByRole('heading',{name:marker,exact:false}).first().waitFor();
-    await inspectTerms(admin,'report '+section);
-    check('Report reachable through its normal report tab · '+section,new URL(admin.url()).pathname===business+'/'+section);
-    await back(admin,from);
-  }
+  await verifyReports(admin);
   const rev=keyButton(admin,'revenue');
   await rev.hover();
   check('Mouse hover opens the Chinese Revenue definition',/营业收入/.test(await tooltip(admin).innerText()));
@@ -255,4 +266,5 @@ try{
   await writeFile(join(evidence,'glossary-checks.json'),JSON.stringify({step:'P14',allRenderedKeysHadChineseDefinitions:true,
     entryMethods:['mouse hover','keyboard Tab and Escape','touch tap and Close'],keys:[...terms].sort()},null,2)+'\n');
   console.log(JSON.stringify({checks:checks.length,workflows:Object.values(summaries).reduce((sum,row)=>sum+row.checks,0),metricKeys:terms.size}));
-} finally {await browser.close();}
+}
+try{await verify();}finally{await browser.close();}

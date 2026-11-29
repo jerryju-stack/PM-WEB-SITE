@@ -4,6 +4,7 @@ import {capitalAssets,capitalCurrency,capitalEstimates,capitalOrdinal,capitalQuo
 import type {CapitalRow,RecoveryRecord,TermsRecord,ValuationRecord} from './finance-capital.ts';
 import {bridgeInput} from './finance-bridge-inputs.ts';
 import type {BridgeTerm} from './finance-bridge-inputs.ts';
+import {receivableTermsIndex} from './finance-receivable-terms.ts';
 
 type Define=(key:string,deps:Value[],fn:(data:Decimal[])=>Decimal,options?:Partial<CalculationOutput>)=>Value;
 const q=Decimal.from;
@@ -158,6 +159,7 @@ export function createCapitalCalculation(b:CalculationBuilder){
 export function createWorkingCapital(b:CalculationBuilder){
   const s=b.snapshot,currency=capitalCurrency(s),closing=new Map<string,Value>();
   const rows=capitalRows(s).filter(row=>row.conversion.capital.kind==='terms') as CapitalRow<TermsRecord>[];
+  const receivable=receivableTermsIndex(s);
   return (product:string,period:string,ordinal:number,revenue:Value,material:Value,pretax:Value,def:Define,
     archive?:{inventory:Value;receivable:Value;payable:Value;tax:Value})=>{
     const active=rows.filter(row=>row.productKey===product&&capitalOrdinal(s,row.periodKey)<=ordinal)
@@ -172,9 +174,23 @@ export function createWorkingCapital(b:CalculationBuilder){
     const released=terms?.release&&terms.period===period;
     const releaseEvidence=released?b.input({id:product+':'+period+':'+active!.key+':release',inputKey:active!.key,sourceKey:active!.sourceKey,
       value:'1',periods:[period],role:'Release working capital in this period',unit:'flag',currency:null,status:'ok',cell:terms.reference},ONE):null;
+    const resolved=receivable.at(product,ordinal);
+    const receivableDays=()=>{
+      if(!resolved.row||resolved.days===null)return terms?explicit('receivableDays','days'):archive?.receivable;
+      const row=resolved.row,record=row.conversion.receivable,value=q(resolved.days);
+      const rule=b.input({id:product+':'+period+':'+row.key+':days',inputKey:row.key,sourceKey:row.sourceKey,
+        value:value.text(),periods:[period],role:resolved.mode==='exception'?'Product receivable exception':'Customer or contract receivable days',
+        unit:'days',currency:null,status:'ok',cell:record.reference},value);
+      const assignment=resolved.assignment;
+      if(!assignment||assignment.key===row.key)return rule;
+      const link=b.input({id:product+':'+period+':'+assignment.key+':assignment',inputKey:assignment.key,sourceKey:assignment.sourceKey,
+        value:'1',periods:[period],role:'Product inherits customer terms',unit:'flag',currency:null,status:'ok',cell:assignment.conversion.receivable.reference},ONE);
+      return b.calc(product+':'+period+':effective-receivable-days','effective_receivable_days',[rule,link],([days])=>days,
+        {unit:'days',currency:null,periods:[period],productScope:[product]});
+    };
     function balance(metric:string,base:Value,term:'inventoryDays'|'receivableDays'|'payableDays',fallback:Value|undefined,sign=1){
       if(releaseEvidence)return def(metric,[releaseEvidence],()=>ZERO,{...opts,formula:'Closing balance after explicit release'});
-      const driver=terms?explicit(term,'days'):fallback;
+      const driver=term==='receivableDays'?receivableDays():terms?explicit(term,'days'):fallback;
       return driver?def(metric,[base,driver],([amount,count])=>amount.mul(count).mul(q(sign)).div(days),opts):def(metric,[],()=>ZERO,opts);
     }
     const inventory=balance('inventory',material,'inventoryDays',archive?.inventory),ar=balance('receivables',revenue,'receivableDays',archive?.receivable),

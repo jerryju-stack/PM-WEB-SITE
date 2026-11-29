@@ -26,7 +26,8 @@ export function cqaImport(store:Store) {
   function binding(){return digest(resolve(store.directory));}
   function preview(user:any,p:string,v:string,bytes:Uint8Array,matrix:any) {
     const live=actor(user,p),target=finance.get(live,p,v);
-    if(target.status!=='draft'||target.snapshot.inputs.length||target.snapshot.sources.length||target.snapshot.events.length)invalid('Select an empty draft for a new CQA baseline',409);
+    if(target.draftAccess!=='shared'||target.snapshot.inputs.length||target.snapshot.sources.length||target.snapshot.events.length)
+      invalid('Select the empty shared finance draft for a new CQA baseline.',409);
     const candidate=buildCqaCandidate(new CqaWorkbook(bytes),matrix,target.snapshot);
     if(candidate.report.issues.some((i:any)=>i.status==='blocking')||candidate.report.checks.some((c:any)=>c.status!=='passed'))invalid('CQA scope validation failed',400);
     const encoded=JSON.stringify(candidate);

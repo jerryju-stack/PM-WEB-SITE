@@ -4,10 +4,11 @@ import type {BridgeTerm} from './finance-bridge-inputs.ts';
 import type {CalculationBuilder,CalculationOutput,CalculationReport,Value} from './finance-calculation-types.ts';
 import type {FinanceInput,FinanceSnapshot} from './finance-contracts.ts';
 import {Decimal,ONE,sum,ZERO} from './finance-decimal.ts';
-import {developmentActuals,developmentCosts,developmentCurrency,isDevelopmentModule,isPrototypeQuoteBundle,laterPeriod,plannedCost,uncoveredQuantity} from './finance-development.ts';
+import {developmentActuals,developmentCosts,developmentCurrency,developmentPaymentOutstanding,isDevelopmentModule,isPrototypeQuoteBundle,laterPeriod,plannedCost,uncoveredQuantity} from './finance-development.ts';
 import type {DevelopmentModule} from './finance-development.ts';
 import {caseFinanceRate} from './finance-fx.ts';
-import {hasReviewedTemplate} from './finance-cqa-attachments.ts';
+import {developmentCommitments} from './finance-development-commitments.ts';
+import {reviewedDevelopmentPairs} from './finance-development-legacy-pairs.ts';
 import type {reviewedDevelopmentEvidence} from './finance-development-evidence.ts';
 import {prototypeWorkspace} from './finance-prototype-workspace.ts';
 import {validationWorkspace} from './finance-validation-workspace.ts';
@@ -20,6 +21,8 @@ export const developmentMetrics=['development_gross','development_actual','devel
 export function createDevelopmentCalculation(b:CalculationBuilder) {
   const s=b.snapshot,currency=developmentCurrency(s),costs=developmentCosts(s);
   const actuals=new Map(developmentActuals(s).map(row=>[row.conversion.actual.costKey,row]));
+  const unscheduled=developmentCommitments(s).filter(row=>q(row.pendingAmount).n>0n);
+  const openPeriods=new Set(s.periods.filter(row=>row.metadata.locked!==true).map(row=>row.key));
   const volumes=new Map<string,Value>();
   const scopeOf=(product:string,period:string)=>product+'|'+period;
   const currencyOptions={currency,unit:currency};
@@ -27,6 +30,14 @@ export function createDevelopmentCalculation(b:CalculationBuilder) {
     volumes.set(scopeOf(product,period),volume);
     const incurred:Value[]=[],actualCosts:Value[]=[],recoveries:Value[]=[],payments:Value[]=[],receipts:Value[]=[];
     const profitTerms:BridgeTerm[]=[],cashTerms:BridgeTerm[]=[];
+    const pending=(key:string,sourceKey:string,role:string)=>b.input({
+      id:product+':'+period+':'+key+':'+role,sourceKey,inputKey:key,role,periods:[period],unit:currency,currency,value:null,status:'pending_finance'
+    },null);
+    if(openPeriods.has(period))for(const row of unscheduled){
+      if(!row.allocations.some(item=>item.productKey===product))continue;
+      const unallocated=pending(row.key,row.sourceKey,'Development occurrence schedule to confirm');
+      incurred.push(unallocated);payments.push(unallocated);
+    }
     for(const row of costs){
       const cost=row.conversion.cost,allocation=cost.allocations.find(item=>item.productKey===product);
       if(!allocation)continue;
@@ -49,7 +60,7 @@ export function createDevelopmentCalculation(b:CalculationBuilder) {
         if(actualIncurred)actualCosts.push(amount);
       }
       const paid=actual?.payment,settled=q(paid?.amount??'0').mul(share);
-      const due=paid?laterPeriod(s,paid.period,cost.paymentPeriod):cost.paymentPeriod;
+      const due=paid&&cost.paymentPeriod?laterPeriod(s,paid.period,cost.paymentPeriod):cost.paymentPeriod;
       const paidInput=()=>evidence('actual_payment',settled,paid!.reference,actualRow!,paid!.period);
       const post=(target:Value[],value:Value,kind:'payment'|'receipt',mode:'actual'|'forecast')=>{
         target.push(value);
@@ -57,6 +68,8 @@ export function createDevelopmentCalculation(b:CalculationBuilder) {
           ...(kind==='payment'&&!paid?options:{}),identity:row.key+':'+kind+':'+mode,timing:row.key+':'+kind}));
       };
       if(paid&&period===paid.period)post(payments,paidInput(),'payment','actual');
+      if(!due&&openPeriods.has(period)&&developmentPaymentOutstanding(row,actualRow))
+        post(payments,pending(row.key,row.sourceKey,'Development payment period to confirm'),'payment','forecast');
       if(period===due)post(payments,paid?b.calc(prefix+':open_payment','development_open_payment',[spend(),paidInput()],([amount,paid])=>residual(amount,paid),{
         ...currencyOptions,periods:[period],productScope:[product],formula:'Remaining payment after recorded settlement'
       }):spend(),'payment','forecast');
@@ -130,7 +143,7 @@ export function developmentWorkspace(s:FinanceSnapshot,report:CalculationReport,
     const planned=plannedCost(cost);
     const labor=module==='engineering'&&cost.category==='labor'?planned.sub(q(cost.components.travel??'0')):null;
     const travel=module==='engineering'?planned.sub(labor??ZERO):null;
-    return {key,cost,originalCurrency,actual:actual?.conversion.actual??null,actualCurrency:actual?.currency??originalCurrency,
+    return {key,cost,commitmentKey:row.conversion.commitmentKey??null,originalCurrency,actual:actual?.conversion.actual??null,actualCurrency:actual?.currency??originalCurrency,
     coveredQuantity:q(cost.quantity).sub(uncoveredQuantity(cost)).text(8).replace(/\.?0+$/,''),
     planned:planned.text(s.policy.currencyScales[originalCurrency]),plannedRaw:planned.text(),
     reporting:rate?.mul(planned).text(s.policy.currencyScales[currency])??null,
@@ -142,13 +155,17 @@ export function developmentWorkspace(s:FinanceSnapshot,report:CalculationReport,
       .map(row=>({key:row.key,module:row.module,title:row.conversion.cost.title,quantity:row.conversion.cost.coverage.find(link=>link.provider===key)!.quantity}))
     };
   });
+  const opened=rows.find(row=>[row.key,'edit-'+row.key,'actual-'+row.key].includes(source??''))?.commitmentKey;
+  const plans=developmentCommitments(s).filter(row=>row.module===module&&(
+    [row.key,'edit-'+row.key].includes(source??'')||row.key===opened||!product||row.allocations.some(item=>item.productKey===product)));
+  const reviewed=reviewedDevelopmentPairs(s);
+  const pairsByCost=new Map(reviewed.flatMap(pair=>pair.rows.map(row=>[row.key,pair] as const)));
   const isPm=(row:typeof rows[number])=>/^(PM|project manager)$/i.test(row.cost.role?.trim()??'');
-  const pmSource=(row:typeof rows[number])=>isPm(row)&&hasReviewedTemplate(s)?
-    /^PM!D(\d+):G\1$/.exec(row.cost.reference.trim())?.[1]:undefined;
+  const pmSource=(row:typeof rows[number])=>pairsByCost.get(row.key)?.quoteRow;
   const packageRows=new Map<string,typeof rows>();
   if(module==='engineering')for(const row of rows.filter(row=>matches(row.cost))){
     const locator=pmSource(row);
-    const key=locator?'pm-'+locator:row.key;
+    const key=row.commitmentKey??(locator?'pm-'+locator:row.key);
     const group=packageRows.get(key)??[];
     group.push(row);packageRows.set(key,group);
   }
@@ -180,7 +197,7 @@ export function developmentWorkspace(s:FinanceSnapshot,report:CalculationReport,
   const pm=[...packageRows.values()].flat().filter(isPm);
   const pmTotals=pm.length?{currency,...subtotal(pm)}:null;
   const validationHours=module==='engineering'?(quoteEvidence?.validation??[]).flatMap(spec=>{
-    const costs=all.filter(row=>row.module==='validation'&&
+    const costs=all.filter(row=>row.module==='validation'&&!row.conversion.commitmentKey&&
       Number(/^(?:DV cost|PV cost)![A-Z]+(\d+)/.exec(row.conversion.cost.reference)?.[1])===spec.row&&
       (!product||row.conversion.cost.allocations.some(item=>item.productKey===product)));
     if(!costs.length)return [];
@@ -212,8 +229,19 @@ export function developmentWorkspace(s:FinanceSnapshot,report:CalculationReport,
   const prototypes=module==='prototypes'?prototypeWorkspace(s,all.filter(row=>row.module==='prototypes'&&matches(row.conversion.cost)),
     all,product,quoteEvidence?.validation??[]):null;
   const validation=module==='validation'?validationWorkspace(s,all,period,product,quoteEvidence):null;
-  return {rows,archivedRows,currency,currencies:s.policy.currencyScales,pmTotals,engineeringPackages,validationHours,validation,prototypes,series:series.map(item=>({period:item.period,metrics:Object.fromEntries(
+  const legacyFixtures=module==='validation'?reviewed.filter(pair=>pair.module==='validation'&&(!product||pair.product===product))
+    .map(pair=>{
+      const [first]=pair.rows,code=first.currency??currency;
+      return {key:pair.key,title:first.conversion.cost.title,reference:first.conversion.cost.reference,currency:code,product:pair.product,
+        amount:sum(pair.rows.map(row=>plannedCost(row.conversion.cost))).text(s.policy.currencyScales[code]),lines:pair.rows.map(row=>({
+          key:row.key,period:row.conversion.cost.period,paymentPeriod:row.conversion.cost.paymentPeriod,
+          amount:plannedCost(row.conversion.cost).text(s.policy.currencyScales[code])}))};
+    }):[];
+  return {rows,archivedRows,currency,currencies:s.policy.currencyScales,pmTotals,engineeringPackages,validationHours,validation,prototypes,
+    commitments:plans,legacyFixtures,lockedPeriods:s.periods.filter(row=>row.metadata.locked===true).map(row=>row.key),
+    series:series.map(item=>({period:item.period,metrics:Object.fromEntries(
     [...developmentMetrics,'development_budget','development_remaining'].map(key=>[key,item.row[key]?.displayValue??null]))})),
-    packages:all.filter(row=>row.conversion.cost.category==='package').map(row=>({key:row.key,title:row.conversion.cost.title,ref:row.conversion.cost.costRef})),
-    editable:all.filter(row=>matches(row.conversion.cost)&&!actuals.has(row.key)).map(row=>({key:row.key,cost:row.conversion.cost}))};
+    packages:all.filter(row=>row.conversion.cost.category==='package').map(({key,conversion:{cost}})=>({
+      key,title:cost.title,ref:cost.costRef,period:cost.period,stage:cost.stage,quantity:cost.quantity,allocations:cost.allocations})),
+    editable:all.filter(row=>matches(row.conversion.cost)&&!actuals.has(row.key)&&!row.conversion.commitmentKey).map(row=>({key:row.key,cost:row.conversion.cost}))};
 }

@@ -76,7 +76,7 @@ test('P05 preview is private staging only; confirmation is atomic, frozen and id
 });
 test('P05 same display name with different source revision stays separate; changed source/candidate/digest and stale project pointers cannot confirm',()=>{
   const f=fixture();try {
-    const a=syntheticCqa('1'),b=syntheticCqa('2'),v1=f.version(),v2=f.version();
+    const a=syntheticCqa('1'),b=syntheticCqa('2'),v1=f.version();
     const first=join(f.dir,'source-a'),second=join(f.dir,'source-b');mkdirSync(first);mkdirSync(second);
     const fileA=join(first,'same-name.xlsx'),fileB=join(second,'same-name.xlsx');writeFileSync(fileA,a.archive);writeFileSync(fileB,b.archive);
     const configured=process.env.CQA_SAMPLE_XLSX;
@@ -87,12 +87,16 @@ test('P05 same display name with different source revision stays separate; chang
       assert.equal(resolveCqaSource(b.matrix,fileB),fileB);
       process.env.CQA_SAMPLE_XLSX=fileA;assert.equal(resolveCqaSource(a.matrix,fileB),fileA);
     }finally{if(configured===undefined)delete process.env.CQA_SAMPLE_XLSX;else process.env.CQA_SAMPLE_XLSX=configured;}
-    const p1=f.imports.preview(f.actor,'p',v1,a.archive,a.matrix),p2=f.imports.preview(f.actor,'p',v2,b.archive,b.matrix);
-    assert.notEqual(p1.preview.sourceSha256,p2.preview.sourceSha256);assert.equal(p1.candidate.snapshot.name,p2.candidate.snapshot.name);
-    assert.throws(()=>f.imports.confirm(f.actor,p1.preview,p2.candidate,validation(p2),p1.previewDigest,f.context),status(409));
+    const p1=f.imports.preview(f.actor,'p',v1,a.archive,a.matrix),otherCandidate=f.imports.preview(f.actor,'p',v1,b.archive,b.matrix);
+    assert.notEqual(p1.preview.sourceSha256,otherCandidate.preview.sourceSha256);
+    assert.equal(p1.candidate.snapshot.name,otherCandidate.candidate.snapshot.name);
+    assert.throws(()=>f.imports.confirm(f.actor,p1.preview,otherCandidate.candidate,validation(otherCandidate),p1.previewDigest,f.context),status(409));
     assert.throws(()=>f.imports.confirm(f.actor,p1.preview,p1.candidate,validation(p1),'wrong-digest',f.context),status(409));
     assert.throws(()=>f.imports.confirm(f.actor,p1.preview,p1.candidate,{...validation(p1),status:'failed'},p1.previewDigest,f.context),status(409));
-    f.imports.confirm(f.actor,p1.preview,p1.candidate,validation(p1),p1.previewDigest,f.context);
+    const approved=f.imports.confirm(f.actor,p1.preview,p1.candidate,validation(p1),p1.previewDigest,f.context);
+    const v2=f.version(),p2=f.imports.preview(f.actor,'p',v2,b.archive,b.matrix);
+    f.finance.activate(f.actor,'p',v1,{requestKey:'activate-first',reason:'Change current forecast after preview',
+      revision:approved.revision,stateRevision:p2.preview.stateRevision},f.context);
     assert.throws(()=>f.imports.confirm(f.actor,p2.preview,p2.candidate,validation(p2),p2.previewDigest,f.context),status(409));
     const refreshed=f.imports.preview(f.actor,'p',v2,b.archive,b.matrix);
     f.imports.confirm(f.actor,refreshed.preview,refreshed.candidate,validation(refreshed),refreshed.previewDigest,f.context);

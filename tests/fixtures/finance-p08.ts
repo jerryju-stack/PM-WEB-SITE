@@ -19,3 +19,32 @@ export function p08Scenario() {
   for(const record of [commercial,part,factory])addBusinessRecord(snapshot,record,['year-1']);
   return snapshot;
 }
+
+export function commercialScheduleScenario() {
+  const snapshot=p08Scenario();
+  snapshot.name='Commercial schedule';
+  snapshot.periods[1].label='2027';
+  for(const ordinal of [2,3]){
+    const key='year-'+ordinal,year=2026+ordinal;
+    snapshot.periods.push({key,label:String(year),metadata:{ordinal,calendarYear:year}});
+    snapshot.inputs.push(...snapshot.inputs.filter(input=>input.periodKey==='year-1'&&!input.metricKey.startsWith('p08.'))
+      .map(input=>({...input,key:input.key+'-'+ordinal,periodKey:key})));
+  }
+  const commercial=snapshot.inputs.filter(input=>input.metricKey.startsWith('p08.')&&input.module==='commercial');
+  snapshot.inputs=snapshot.inputs.filter(input=>!commercial.includes(input));
+  snapshot.sources=snapshot.sources.filter(source=>!commercial.some(input=>input.sourceKey===source.key));
+  for(const [period,vehicles,pricing] of [['year-1',10000,{sales_price:fixedValue(100)}],
+    ['year-2',12000,{annual_reduction:fixedValue(2,2)}]] as const){
+    addBusinessRecord(snapshot,{collection:'business',recordType:'commercial',productKey:'product-a',marketKey:'eu',
+      reference:'Customer forecast '+period,currency:'CNY',values:{vehicles:fixedValue(vehicles),configuration:fixedValue(8,1),
+        units_per_vehicle:fixedValue(2),...pricing}},[period]);
+  }
+  return snapshot;
+}
+
+export function commercialGridScenario() {
+  const snapshot=commercialScheduleScenario();
+  // A configured year with no legacy volume and no commercial forecast, ready for in-table entry.
+  for(const input of snapshot.inputs)if(input.periodKey==='year-3'&&input.metricKey==='volume')input.value=fixedValue(0);
+  return snapshot;
+}

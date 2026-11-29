@@ -3,6 +3,7 @@ import { mountTiming, unmountTiming } from '/timing.js';
 import { EditDraft } from '/drafts.js';
 import { accountPanel,bindAccountPanel,projectAccess } from '/access-ui.js';
 import { mountFinanceWorkspace } from '/finance.js';
+import type {FinanceConditionalRead} from '/finance-impact.js';
 type Item = {version:number;taskRevision?:number;startDate?:string;id:string;title:string;description:string;category:string;date:string;content:string;status?:string;progress?:number;owner?:string};
 let data:any, page='projects', filter='全部项目', search='';
 function basicProjectEditor(item?:Partial<Item>){
@@ -16,7 +17,18 @@ let stopFinance:(()=>void)|undefined;
 const modal=document.querySelector('#modal')!;
 const esc=(s:any='')=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const icons:Record<string,string>={projects:'▦',articles:'▤',about:'◈',team:'♧',admin:'⚙'};
-async function api(path:string,body?:any,method='POST'){const r=await fetch('/api/'+path,body?{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error+(d.requestId?`（请求 ${d.requestId}）`:"")),{status:r.status});return d;}
+async function api(path:string,body?:any,method='POST',signal?:AbortSignal,conditional?:FinanceConditionalRead){
+ const request:RequestInit=body?{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+ if(conditional){
+  request.headers={'X-Finance-Actor':conditional.actor,...(conditional.etag?{'If-None-Match':conditional.etag}:{})};
+  request.cache='no-store';
+ }
+ const r=await fetch('/api/'+path,{...request,signal});
+ if(conditional&&r.status===304)return {etag:r.headers.get('etag'),notModified:true};
+ const d=await r.json();
+ if(!r.ok)throw Object.assign(Error(d.error+(d.requestId?`（请求 ${d.requestId}）`:"")),{status:r.status});
+ return conditional?{data:d,etag:r.headers.get('etag'),notModified:false}:d;
+}
 function toast(s:string){const t=document.querySelector('#toast')!;t.textContent=s;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3200);}
 let catalogSequence=0,searchTimer:ReturnType<typeof setTimeout>;
 async function refresh(append?:'projects'|'articles'|'users'){

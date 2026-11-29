@@ -1,4 +1,4 @@
-import {amountCell,cashChart,escapeHtml as html,financeUrl,help,metricLabel} from '/finance-view.js';
+import {amountCell,cashChart,escapeHtml as html,help,metricLabel} from '/finance-view.js';
 import type {Dictionary,FinanceAmount,Workspace} from '/finance-view.js';
 import {displayCurrencySelect,fxBasisText} from '/finance-fx.js';
 
@@ -6,8 +6,9 @@ type Comparison=NonNullable<Workspace['comparisonReport']>;
 type FxComparison=NonNullable<Workspace['fxComparison']>;
 type ComparisonData=NonNullable<Comparison['data']>;
 type Bridge=NonNullable<ComparisonData['profit']>;
-type Locator=NonNullable<Comparison['changes'][number]['before']>;
-type Link=(href:string,title:string,id?:string)=>string;
+type Change=Comparison['changes'][number];
+type Locator=NonNullable<Change['before']>;
+type ModuleComparison=NonNullable<Workspace['moduleComparison']>;
 const panel=(title:string,body:string)=>'<section class="fin-panel"><div class="fin-panel-head"><h2>'+title+'</h2></div>'+body+'</section>';
 const table=(headers:string[],rows:string)=>
   '<div class="fin-table-scroll"><table class="fin-comparison-table"><thead><tr>'+headers.map(header=>'<th scope="col">'+header+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
@@ -38,10 +39,143 @@ export function comparisonFilters(workspace:Workspace,params:URLSearchParams){
 
 export function comparisonReturn(base:string,params:URLSearchParams) {
   const q=new URLSearchParams();
-  for(const key of ['from','to','cutoff','compareProduct','baseline','compareExample','displayCurrency','fxMode']){
+  for(const key of ['from','to','cutoff','compareProduct','baseline','version','period','product','market','compareExample','displayCurrency','fxMode']){
     const value=params.get(key);if(value)q.set(key,value);
   }
   return base+'/compare'+(q.size?'?'+q:'');
+}
+
+export const comparisonLink=(href:string,label:string,id:string,returnFocus?:string)=>'<a class="fin-link" data-finance-nav data-finance-comparison'+
+  (returnFocus?' data-finance-return-focus="'+html(returnFocus)+'"':'')+' id="'+html(id)+'" href="'+html(href)+'">'+html(label)+'</a>';
+
+export function comparisonTraceUrl(base:string,params:URLSearchParams,location:Locator,side:'before'|'after',revision:number,returnTo:string){
+  const next=new URLSearchParams(params);
+  next.set('traceSide',side);
+  next.set('traceKind',location.kind);next.set('traceKey',location.key);next.set('traceRevision',String(revision));
+  if(location.period)next.set('tracePeriod',location.period);else next.delete('tracePeriod');
+  if(returnTo.split('?')[0]===base+'/compare')next.set('compareReturn','1');
+  next.set('returnTo',returnTo);
+  const row=location.row&&/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(location.row)?'/'+location.row:'';
+  return base+'/'+location.route+row+'?'+next;
+}
+
+const changeLabels={added:'Added',modified:'Modified',removed:'Removed'};
+const impactLabel=(change:Change)=>change.scope==='evidence'?'Evidence only':change.scope==='capacity'?'Capacity only':'Business or ledger input';
+const fieldLabel=(key:string)=>key.replace(/^record\./,'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[._]/g,' ')
+  .replace(/^./,letter=>letter.toUpperCase());
+function comparisonFields(change:Change){
+  const visible=(value:string|null,side:Locator|null,key:string)=>value===null?'—':key==='value'&&side?.unit?value+' '+side.unit:value;
+  return '<ul class="fin-case-fields">'+change.fields.map(field=>'<li><span class="fin-state">'+html(fieldLabel(field.key))+'</span>'+html(
+    visible(field.before,change.before,field.key)+' → '+visible(field.after,change.after,field.key)+
+    (field.percentagePoints===null?'':' ('+field.percentagePoints+' pp)'))+'</li>').join('')+'</ul>';
+}
+
+export function mountModuleComparison(surface:HTMLElement,comparison:ModuleComparison|null,base:string,
+  module:string,params:URLSearchParams,source:string){
+  for(const prior of surface.querySelectorAll('[data-finance-case-change]'))prior.remove();
+  if(!comparison)return;
+  const {before,after,changes,sales}=comparison;
+  const returnTo=window.location.pathname+window.location.search;
+  const label=(items:{key:string;label:string}[],key:string)=>items.find(item=>item.key===key)?.label??key;
+  const scope=(product:string[],market:string|null,period:string[],line:string|null)=>[
+    product.map(key=>label(comparison.products,key)).join(', '),market&&label(comparison.markets,market),
+    line&&label(comparison.lines,line),period.map(key=>label(comparison.periods,key)).join(', ')
+  ].filter(Boolean).join(' · ')||'Version scope';
+  const targets=new Map<string,HTMLElement>(),salesCells=new Map<string,HTMLElement>(),periodCells=new Map<string,HTMLElement>();
+  for(const cell of surface.querySelectorAll<HTMLElement>('[data-case-records]')){
+    for(const key of JSON.parse(cell.dataset.caseRecords!) as string[])if(!targets.has(key))targets.set(key,cell);
+  }
+  for(const anchor of surface.querySelectorAll<HTMLAnchorElement>('tbody a[data-finance-nav]')){
+    if(module==='commercial'&&anchor.closest('#fin-commercial-ledger'))continue;
+    const path=base+'/'+module,cell=anchor.closest<HTMLElement>('td,th');
+    if(!cell)continue;
+    if(anchor.pathname.startsWith(path+'/')){
+      const key=decodeURIComponent(anchor.pathname.slice(path.length+1));
+      if(!targets.has(key))targets.set(key,cell);
+    }
+    if(anchor.pathname!==path)continue;
+    const address=new URL(anchor.href).searchParams,period=address.get('period');
+    const metric=module==='factory-costs'?address.get('factoryCost'):module==='operations'?'labor':
+      module==='returns'&&address.get('returnDetail')==='period'?'cash':null;
+    const key=JSON.stringify([metric,address.get('product')??'',period]);
+    if(metric&&period&&!periodCells.has(key))periodCells.set(key,cell);
+  }
+  for(const cell of surface.querySelectorAll<HTMLElement>('[data-case-sales-cell],[data-grid-output]')){
+    if(cell.dataset.caseSalesCell){salesCells.set(cell.dataset.caseSalesCell,cell);continue;}
+    const [location,field]=JSON.parse(cell.dataset.gridOutput!) as [{product:string;market:string;period:string},string];
+    salesCells.set(JSON.stringify([location.product,location.market,location.period,field]),cell.closest('td')??cell);
+  }
+  const salesCell=(product:string,market:string,period:string,field:string)=>salesCells.get(JSON.stringify([product,market,period,field]));
+  type CellChanges={direct:string[];markets:string[];salesSummary?:{label:string;values:string}};
+  const inCell=new Map<HTMLElement,CellChanges>(),elsewhere:string[]=[];
+  const cellChanges=(cell:HTMLElement)=>{
+    let changes=inCell.get(cell);
+    if(!changes){changes={direct:[],markets:[]};inCell.set(cell,changes);}
+    return changes;
+  };
+  const place=(target:HTMLElement|undefined,body:string,marketDetail=false)=>{
+    if(!target){elsewhere.push(body);return;}
+    const contents=cellChanges(target);
+    (marketDetail?contents.markets:contents.direct).push(body);
+  };
+  changes.forEach((change,index)=>{
+    const location=change.after??change.before!;
+    const key=location.row??location.key;
+    if(source&&source!==key&&source!==location.key)return;
+    const sourceLink=(side:'before'|'after')=>{
+      const record=change[side];
+      return record?comparisonLink(comparisonTraceUrl(base,params,record,side,(side==='before'?before:after).revision,returnTo),
+        (side==='before'?'Before source':'After source')+(record.reference?' · '+record.reference:''),'fin-case-'+module+'-'+index+'-'+side):'';
+    };
+    const describe=(side:Locator)=>scope(side.products,side.market,side.periods,side.line);
+    const descript=describe(location),originalScope=change.before&&describe(change.before);
+    const movement=originalScope&&originalScope!==descript?originalScope+' → '+descript:descript;
+    const field=/price|sales_price|annual_reduction|unit_sales/.test(location.metric)?'unitPrice':'volume';
+    const exact=targets.get(key)??(module==='commercial'&&location.product&&location.period?
+      salesCell(location.product,location.market??'',location.period,field):undefined);
+    const productCell=module==='commercial'&&location.product&&location.market&&location.period?
+      salesCell(location.product,'',location.period,field):undefined;
+    const metric=module==='factory-costs'?location.metric.replace(/^p08\./,''):module==='operations'?'labor':
+      module==='returns'&&/cash_flow|cash_adjustment/.test(location.metric)?'cash':null;
+    const periodCell=metric&&location.period?(periodCells.get(JSON.stringify([metric,location.product??'',location.period]))??
+      periodCells.get(JSON.stringify([metric,'',location.period]))):undefined;
+    const heading=changeLabels[change.status]+' · '+location.label;
+    place(exact??productCell??periodCell,'<details data-case-status="'+change.status+'" data-case-record="'+html(location.key)+'"><summary>'+html(heading)+'</summary>'+
+      '<small class="fin-state">'+html(movement+' · '+impactLabel(change))+'</small>'+comparisonFields(change)+
+      '<div class="fin-case-source-links">'+sourceLink('before')+sourceLink('after')+'</div></details>',!exact&&!!productCell);
+  });
+  if(!source&&sales)for(const value of sales.values){
+    const [product,market,period]=JSON.parse(value.key) as [string,string,string];
+    const exact=salesCell(product,market,period,value.field),productCell=market?salesCell(product,'',period,value.field):undefined;
+    const target=exact??productCell;
+    if(!target&&salesCells.size&&!market&&params.get('salesView')==='markets')continue;
+    const text=(number:string|null,currency:string)=>number===null?'—':
+      number.replace(/^-?\d+/,whole=>whole.replace(/\B(?=(\d{3})+(?!\d))/g,','))+(value.field==='unitPrice'?' '+currency+'/piece':' pcs');
+    const status=value.before===null?'Added':value.after===null?'Removed':'Modified';
+    const caption=scope([product],market,[period],null)+' · '+(value.field==='volume'?'Volume':market?'Effective price':'Weighted price');
+    const prior=text(value.before,sales.beforeCurrency),next=text(value.after,sales.afterCurrency);
+    const label='<small class="fin-state" data-case-sales-value title="'+html(caption)+'">'+
+      html((!exact?caption+' · ':'')+status+' · '+prior+' → '+next)+'</small>';
+    if(exact){
+      cellChanges(exact).salesSummary={label,values:'<small class="fin-state">'+html(before.name+' · '+prior)+'<br>'+html(after.name+' · '+next)+'</small>'};
+    }else place(target,label,!!productCell);
+  }
+  for(const [cell,{direct,markets,salesSummary:summary}] of inCell){
+    const marketDetails=markets.length?'<details><summary>Market changes</summary>'+markets.join('')+'</details>':'';
+    const body=summary?'<details><summary>'+summary.label+'</summary>'+summary.values+direct.join('')+markets.join('')+'</details>':direct.join('')+marketDetails;
+    cell.insertAdjacentHTML('beforeend','<div class="fin-case-cell" data-finance-case-change>'+body+'</div>');
+  }
+  if(!elsewhere.length)return;
+  const nativeTable=source?null:surface.querySelector<HTMLTableElement>('section.fin-panel table');
+  if(nativeTable){
+    const columns=nativeTable.tHead?.rows[0]?.cells.length??1;
+    nativeTable.insertAdjacentHTML('beforeend','<tbody data-finance-case-change class="fin-case-other" aria-label="Other changed records in this scope">'+
+      '<tr><th colspan="'+columns+'" scope="rowgroup">Other changed records in this scope</th></tr>'+
+      elsewhere.map(body=>'<tr><td colspan="'+columns+'">'+body+'</td></tr>').join('')+'</tbody>');
+  }else{
+    const panel=surface.querySelector('section.fin-panel')??surface;
+    panel.insertAdjacentHTML('beforeend','<div class="fin-case-other" data-finance-case-change>'+elsewhere.join('')+'</div>');
+  }
 }
 
 function usesLegacyBridge(comparison:Comparison,fx:FxComparison|null){
@@ -73,21 +207,23 @@ export function comparisonPage(comparison:Comparison|null,base:string,params:URL
     (Object.keys(fx.budget).length?'<details><summary>Budget FX differences</summary>'+fxTable(fx.budget)+'</details>':'')+
     (fx.periodic.length?'<details><summary>Period FX differences</summary>'+fx.periodic.map(item=>'<h3>'+html(periodLabel(item.period))+'</h3>'+fxTable(item.metrics)).join('')+'</details>':'')+
     '<button type="button" class="small-btn" id="fin-export-comparison">Export comparison</button>'):'';
-  if(!data)return panel('Comparison scope',scope+'<p role="status">'+html(fx?.reason??comparison.reason??'Comparable values are unavailable.')+'</p>')+fxSection;
-
-  const sourceLink=(location:Locator,side:'before'|'after',id:string,link:Link=financeUrl)=>{
-    const version=side==='before'?before:after,next=new URLSearchParams(params);
-    for(const key of ['period','product','market','part','rows','basis'])next.delete(key);
-    next.set('version',version.id);
-    if(location.product)next.set('product',location.product);
-    if(location.period)next.set('period',location.period);
-    if(location.market)next.set('market',location.market);
-    next.set('traceKind',location.kind);next.set('traceKey',location.key);next.set('traceRevision',String(version.revision));
-    if(location.period)next.set('tracePeriod',location.period);
-    next.set('compareReturn','1');
-    return link(base+'/'+location.route+(location.row?'/'+location.row:'')+'?'+next,
+  const sourceLink=(location:Locator,side:'before'|'after',id:string)=>{
+    const version=side==='before'?before:after;
+    return comparisonLink(comparisonTraceUrl(base,params,location,side,version.revision,comparisonReturn(base,params)),
       (side==='before'?'Before':'After')+' · '+location.label+(location.reference?' · '+location.reference:''),id);
   };
+  const changeRows=comparison.changes.map((change,i)=>{
+    const location=change.after??change.before!;
+    return row('<details><summary>'+html(changeLabels[change.status]+' · '+location.label)+'</summary>'+comparisonFields(change)+'</details>',
+      [html([location.product?productLabel(location.product):null,location.market,location.line,
+        location.period?periodLabel(location.period):'Version scope'].filter(Boolean).join(' · ')),impactLabel(change),
+        change.before?sourceLink(change.before,'before','change-before-'+i):'—',
+        change.after?sourceLink(change.after,'after','change-after-'+i):'—']);
+  }).join('');
+  const sources=panel('Changed version records','<p class="fin-muted">Records include saved assumptions and evidence across the selected versions. The bridges use the valuation period shown above.</p>'+
+    (changeRows?table(['Record','Source scope','Impact scope','Before source','After source'],changeRows):
+      '<p class="fin-muted">There are no changed records in this selection.</p>'));
+  if(!data)return panel('Comparison scope',scope+'<p role="status">'+html(fx?.reason??comparison.reason??'Comparable values are unavailable.')+'</p>')+fxSection+sources;
   const measureHeaders=['Metric','Before','After','Change'];
   const metrics=panel('Version totals',scope+table(measureHeaders,Object.entries(data.metrics)
     .map(([key,metric])=>row(metricLabel(dictionary,key),amounts(metric))).join('')));
@@ -134,21 +270,6 @@ export function comparisonPage(comparison:Comparison|null,base:string,params:URL
     .flatMap(([label,key])=>[label+' before '+help(dictionary,key),label+' after','Δ '+label])];
   const budget=panel('Budget execution · project ledger','<p class="fin-muted">Budget figures use each selected version’s recorded execution cutoff and project scope.</p>'+
     table(measureHeaders,Object.entries(data.budget).map(([key,metric])=>row(metricLabel(dictionary,key),amounts(metric))).join('')));
-  const changeRows=comparison.changes.map((change,i)=>{
-    const location=change.after??change.before!;
-    const allFields=change.fields.map(field=>{
-      const delta=field.percentagePoints!==null?' · '+field.percentagePoints+' pp':'';
-      return '<li>'+html(field.key)+' · '+html(field.before??'—')+' → '+html(field.after??'—')+html(delta)+'</li>';
-    }).join('');
-    return row('<details><summary>'+html(location.label)+'</summary><ul>'+allFields+'</ul></details>',
-      [html(location.period?periodLabel(location.period):'Version scope'),
-        change.scope==='evidence'?'Evidence only · 0 financial change':change.scope==='capacity'?'Capacity only · 0 financial change':'Business or ledger input',
-        change.before?sourceLink(change.before,'before','change-before-'+i):'—',
-        change.after?sourceLink(change.after,'after','change-after-'+i):'—']);
-  }).join('');
-  const sources=panel('Changed version records','<p class="fin-muted">Records include saved assumptions and evidence across the selected versions. The bridges use the valuation period shown above.</p>'+
-    (changeRows?table(['Record','Source period','Impact scope','Before source','After source'],changeRows):
-      '<p class="fin-muted">There are no changed records in this selection.</p>'));
   return metrics+fxSection+(withBridge?
     '<p class="fin-muted">The operating and NPV bridges explain the original valuation using each version’s rates. Volume or hours use the Before rate, rate changes use the Before quantity, and the joint effect follows. Cash timing pairs offsetting movements on the same source. NPV values cash changes at the Before discount rate, then applies the After discount rate to After cash.</p>'+
     bridgePanel('profit',(data.profitKey==='cqa.mpbitri'?'CQA MPBITRI':'Operating Profit')+' Bridge',comparison.data?.profit??null)+
@@ -174,12 +295,13 @@ export function comparisonSource(workspace:Workspace,requested:boolean){
   if(!requested)return '';
   const source=workspace.sourceTrace;
   if(!source)return panel('Comparison source','<p role="status">The exact source record is unavailable in this revision.</p>');
-  const {record,link}=source,version=workspace.current?.details??workspace.baseline?.details;
+  const {record,link}=source,version=workspace.sourceTraceVersion;
   const info=[['Version',version?.name],['Revision',version?.revision],['Record key',record.rowKey],['Source key',record.sourceKey],
-    ['Source reference',record.reference],['Period',record.period],['Product',record.product],['Market',record.market],['Stored value',record.value],
+    ['Source reference',record.reference],['External reference',record.externalReference],['Period',record.period],['Product',record.product],
+    ['Market',record.market],['Line',link.line],['Stored value',record.value],
     ['Source system',record.system],['Owner',record.owner],['Observation',record.observation],['Original formula',record.formula]];
   return panel('Comparison source',
-    (workspace.sourceRevisionChanged?'<p role="status">This draft has changed since the comparison. The source below reflects the displayed revision.</p>':'')+
+    (workspace.sourceRevisionChanged?'<p role="status">This version has changed since the comparison. The source below is from the revision shown here.</p>':'')+
     '<h3>'+html(link.label)+'</h3><dl class="fin-compare-record">'+info.filter(([,value])=>value!=null).map(([label,value])=>
       '<div><dt>'+label+'</dt><dd>'+html(value)+'</dd></div>').join('')+'</dl>'+
     (record.fields?'<details open><summary>Source fields</summary><pre tabindex="0">'+html(JSON.stringify(record.fields,null,2))+'</pre></details>':''));

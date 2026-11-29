@@ -1,10 +1,14 @@
 import {escapeHtml as html,financeUrl,help} from '/finance-view.js';
+import {manufacturingAssetFor} from '/finance-capital.js';
+import type {ManufacturingItem} from '/finance-capital.js';
+import type {capitalWorkspace} from '../lib/finance-capital-workspace.ts';
 import type {Dictionary} from '/finance-view.js';
 import type {OperationEditor} from '/finance-impact.js';
-import type {operationsWorkspace} from '../lib/finance-operations-calculation.ts';
+import type {operationsOverview,operationsWorkspace} from '../lib/finance-operations-calculation.ts';
 import {currencyOptions} from '/finance-fx.js';
 
 type Scope=NonNullable<ReturnType<typeof operationsWorkspace>>[number];
+export type OperationsScope=Scope;
 type Source=Scope['records'][number];
 type RecordLink=(scope:Pick<Scope,'productKey'|'period'>,source?:string,view?:OperationsView)=>string;
 type LinkedAssets=(scope:Scope,line:string)=>{href:string;title:string}[];
@@ -48,8 +52,10 @@ function renderSource(scope:Scope,item:Source,dictionary:Dictionary,link:RecordL
 
 export type OperationsView='stations'|'annual'|'routes';
 type OperationPageOptions={
-  source:string;view:OperationsView;periodLabel:string;periods:{key:string;label:string}[];
+  source:string;view:OperationsView;periodLabel:string;versionLabel:string;periods:{key:string;label:string}[];
   canOperate:boolean;canCalibrate:boolean;draft:boolean;dictionary:Dictionary;linkedAssets:LinkedAssets;
+  overview:NonNullable<ReturnType<typeof operationsOverview>>;
+  assets:ReturnType<typeof capitalWorkspace>['assets'];
 };
 const selectedRecord=(scope:Scope)=>scope.records.find(record=>record.key===scope.selectedKey);
 const shownDesign=(scope:Scope)=>selectedRecord(scope)??scope.records.find(record=>record.record.type==='design');
@@ -57,54 +63,137 @@ const numbering=new Intl.NumberFormat('en');
 const amount=(value:number,places:number)=>new Intl.NumberFormat('en',{minimumFractionDigits:places,maximumFractionDigits:places}).format(value);
 const percentages=new Intl.NumberFormat('en',{style:'percent',maximumFractionDigits:2});
 const percentage=(value:string|null|undefined)=>value==null?missing:percentages.format(Number(value));
+const designFields={people:'Operators',ct:'Standard CT (seconds)',repeats:'Cycles per piece',output:'Good pieces per cycle',
+  efficiency:'Independent labor efficiency (0–1)',oee:'Equipment OEE (0–1)'} as const;
+type DesignField=keyof typeof designFields;
+const quoteScopes={pending:'Scope pending',standalone:'Purchased separately',line:'Included in line',tooling:'Included in in-house tooling'} as const;
+const quoteName=(kind:string)=>kind==='fixture'?'Fixture':'Station';
+const editButton=(scope:Scope,intent:string,value:string,station='',line='')=>
+  '<button type="button" class="fin-link fin-op-edit-value" data-op-edit="'+html(intent)+'" data-op-product="'+html(scope.productKey)+
+  '" data-op-station="'+html(station)+'" data-op-line="'+html(line)+'" id="'+html(['fin-op-edit',scope.productKey,intent,line,station].join('-'))+
+  '" aria-label="'+html('Edit '+(Object.hasOwn(designFields,intent)?designFields[intent as DesignField]:
+    intent==='rate'?'hourly rate':intent.startsWith('batch-')?'measured batch':quoteName(intent)+' quote')+(station?' · '+station:'')+' · '+scope.label)+'">'+html(value)+'</button>';
 
-function stationOverview(scopes:Scope[],link:RecordLink,periodLabel:string) {
-  const rows=scopes.flatMap(scope=>{
+const money=(value:string|null|undefined,places=2)=>value==null?'—':amount(Number(value),places);
+const sourceCell=(value:{sheet:string;cell:string;range:string|null}|null|undefined)=>value?html(value.sheet+'!'+(value.range??value.cell)):'—';
+
+function manufacturingSummary({overview,periodLabel}:OperationPageOptions) {
+  const {currency,investment}=overview;
+  const cards=[
+    ['share','Direct labor share of total cost',overview.share===null?'—':overview.share+'%',
+      'Period total cost '+money(overview.cost)+' '+currency,'<a href="#fin-op-cost-basis" data-op-disclosure>View basis</a>'],
+    ['direct','Period direct labor',money(overview.direct),currency+' · '+periodLabel,''],
+    ['weighted','Weighted labor per good piece',money(overview.weighted,4),
+      currency+' / good piece · '+money(overview.volume,0)+' pieces',''],
+    ['investment','New lines and in-house tooling',money(investment.tenThousands),
+      '10,000 '+investment.currency+' · Lifecycle original quote','<a href="#fin-op-investment-basis" data-op-disclosure>View breakdown</a>']
+  ];
+  return '<div class="fin-metrics fin-overview-metrics fin-operations-summary" aria-label="Manufacturing summary">'+
+    cards.map(([key,label,value,caption,detail])=>'<section class="fin-metric" data-operations-metric="'+key+'"><div class="fin-metric-label">'+
+      html(label)+'</div><div class="fin-summary-value"><strong class="fin-value">'+html(value)+'</strong></div>'+
+      '<small class="fin-state">'+html(caption)+'</small>'+detail+'</section>').join('')+'</div>';
+}
+
+function summaryDetails({overview,periodLabel}:OperationPageOptions) {
+  const {currency,investment}=overview;
+  return '<details class="fin-op-archive" id="fin-op-cost-basis"><summary>Direct labor share calculation basis</summary>'+
+    '<p>'+html(periodLabel)+' · Reported revenue less management-basis profit for the selected products.</p>'+
+    table(['Period direct labor','Period total cost','Net development costs included','Forecast good pieces'],
+      '<tr>'+[money(overview.direct)+' '+currency,money(overview.cost)+' '+currency,money(overview.engineering)+' '+currency,
+        money(overview.volume,0)].map(cell).join('')+'</tr>')+'</details>'+
+    '<details class="fin-op-archive" id="fin-op-investment-basis"><summary>Original equipment quote breakdown</summary>'+
+    '<p>Full project lifecycle · '+html(investment.currency)+' · New line '+money(investment.line)+' · In-house tooling '+money(investment.tooling)+
+    (investment.amount===null?' · Original quote or allocation pending':'')+'</p>'+
+    table(['Product','New line allocation','In-house tooling','Tooling source'],investment.products.map(row=>
+      '<tr><th scope="row">'+html(row.label)+'</th>'+cell(money(row.line))+cell(money(row.tooling))+
+      '<td>'+sourceCell(row.toolingSource)+'</td></tr>').join(''))+
+    (investment.fingerprint?'<p class="fin-op-fingerprint">Workbook SHA-256 '+html(investment.fingerprint)+'</p>':'')+'</details>';
+}
+
+function equipmentTable(scope:Scope,options:OperationPageOptions) {
+  const {overview}=options;
+  const shown=shownDesign(scope);
+  const stations=shown?.lines.flatMap(line=>line.stations.map(row=>({operation:row.operation,line:line.line,station:row.station})))??
+    scope.archive?.operations.map(row=>({operation:row.line,line:row.lineKey??'',station:''}))??[];
+  if(!stations.length)return '';
+  const rows=stations.map(row=>{
+    const fields=overview.investment.lines[row.line];
+    const [existing,newUnit,newQty,newTotal,tooling,quantity,toolingTotal]=fields??[];
+    const isNew=newTotal?.value!=null&&Number(newTotal.value)>0;
+    const original=isNew?newTotal:existing;
+    const actual=(kind:ManufacturingItem['kind'])=>{
+      const asset=manufacturingAssetFor(options.assets,{...row,kind});
+      const physicalStation=kind==='fixture'||kind==='station';
+      if(!row.line||physicalStation&&!row.station)return '';
+      const quote=physicalStation?scope.quotes.find(q=>q.line===row.line&&q.station===row.station&&q.kind===kind):null;
+      const included=quote?.coverage==='line'||quote?.coverage==='tooling';
+      const value=asset?money(asset.originalAmount,scope.currencies[asset.sourceCurrency])+' '+asset.sourceCurrency:
+        included?quoteScopes[quote.coverage]:'Not recorded';
+      return '<small class="fin-state">'+(asset&&!asset.record.actualInvestment?'Registered amount':'Actual investment')+' · '+(options.draft&&options.canOperate&&(!included||asset)?
+        '<button type="button" class="fin-link fin-op-edit-value" data-op-investment="'+kind+'" data-op-product="'+html(scope.productKey)+
+        '" data-op-line="'+html(row.line)+'" data-op-station="'+html(row.station)+'" id="'+html(['fin-invest',scope.productKey,row.line,row.station,kind].join('-'))+'">'+html(value)+'</button>':html(value))+'</small>';
+    };
+    const quote=(kind:'fixture'|'station')=>{
+      const quote=scope.quotes.find(q=>q.line===row.line&&q.station===row.station&&q.kind===kind);
+      const value=quote?money(quote.amount,scope.currencies[quote.currency])+' '+quote.currency:'Quote pending';
+      return '<td>'+(options.canOperate&&options.draft&&row.station?editButton(scope,kind,value,row.station,row.line):html(value))+
+        (quote?'<small class="fin-state">'+html(quote.model+' · '+quoteScopes[quote.coverage])+'</small>'+
+          '<details><summary>Quote evidence</summary>'+html(quote.reference+' · '+quote.reviewer)+'</details>':'')+actual(kind)+'</td>';
+    };
+    return '<tr><th scope="row">'+html(row.operation)+'<small class="fin-state">'+html(row.line+(row.station?' · '+row.station:''))+'</small></th>'+
+      '<td>'+money(original?.value)+'<small class="fin-state">'+(isNew?'New line original quote':existing?.value!=null?'Existing line reference':'Original quote pending')+
+      '</small>'+(fields?'<details><summary>Workbook source</summary>'+sourceCell(original)+
+        '<br>New line '+money(newUnit?.value)+' × '+money(newQty?.value,0)+' = '+money(newTotal?.value)+' · '+sourceCell(newTotal)+'</details>':'')+
+      actual('line')+'</td>'+
+      '<td>'+money(tooling?.value)+' × '+money(quantity?.value,0)+' = '+money(toolingTotal?.value)+
+      '<small class="fin-state">'+sourceCell(tooling)+' · '+sourceCell(quantity)+' · '+sourceCell(toolingTotal)+'</small>'+actual('in_house_tooling')+'</td>'+
+      quote('fixture')+quote('station')+'</tr>';
+  });
+  return '<h4>Equipment quotes <small class="fin-state">'+html(overview.investment.currency)+'</small></h4>'+
+    table(['Operation / station','Line amount','In-house tooling · unit price × quantity','Fixture / set','Station / unit'],rows.join(''),
+      'Equipment quotes · '+scope.label);
+}
+
+function stationOverview(scopes:Scope[],link:RecordLink,options:OperationPageOptions) {
+  const {periodLabel}=options;
+  const sections=scopes.map(scope=>{
     const shown=shownDesign(scope),rate=scope.hourlyRate??scope.archive?.rate.value??null;
     const product=(first:boolean)=>financeUrl(link(scope),scope.label,first?'operations-product-'+scope.productKey:'');
     const unitCost=Number(scope.demand)===0&&scope.demand!==null?'—':scope.currentUnitLabor;
     const laborCells=[rate===null?null:amount(Number(rate),4),unitCost];
+    const designCells=options.canOperate&&options.draft&&shown?.record.type==='design';
+    const rateCell=options.canCalibrate&&options.draft?
+      '<td>'+editButton(scope,'rate',laborCells[0]??'Enter rate')+'</td>':cell(laborCells[0]);
+    const rows=(()=>{
     if(shown){
       const record=shown.record,measured=record.type==='actual';
       const origin=(shown.key===scope.selectedKey?'':'Reference · ')+(measured?'Measured · '+record.date:'Design · '+record.revision);
-      return shown.lines.flatMap(line=>line.stations.map(station=>
-        '<tr><th scope="row">'+product(line===shown.lines[0]&&station===line.stations[0])+
+      return shown.lines.flatMap(line=>line.stations.map(station=>{
+        const field=(field:DesignField,value:string|null,used=true)=>'<td>'+
+          (designCells&&used?editButton(scope,field,value??'Enter value',station.station,line.line):text(value))+'</td>';
+        return '<tr><th scope="row">'+product(line===shown.lines[0]&&station===line.stations[0])+
         '<small class="fin-state">'+financeUrl(link(scope,shown.key),station.operation,'operation-'+scope.productKey+'-'+station.station)+'</small>'+
         '<small class="fin-state">'+html(line.line)+(line.shared?' · Shared line':'')+'</small></th>'+
-        [measured?'—':station.people,measured?station.observedCt:station.ct,station.repeats,
-          measured&&line.factor!==null?percentage(line.factor)+' A × Q':percentage(measured?null:line.oee),measured?'Actual hours':percentage(station.efficiency),
-          ...laborCells,origin].map(cell).join('')+'</tr>'));
+        field('people',measured?'—':station.people)+field('ct',measured?station.observedCt:station.ct)+field('repeats',station.repeats)+
+        field('oee',measured&&line.factor!==null?percentage(line.factor)+' A × Q':percentage(measured?null:line.oee))+
+        field('efficiency',measured?'Actual hours':percentage(station.efficiency))+
+        (line===shown.lines[0]&&station===line.stations[0]?rateCell:cell(laborCells[0]))+cell(laborCells[1])+cell(origin)+
+        field('output',station.output)+'</tr>';
+      }));
     }
     return scope.archive?.operations.map((row,index)=>'<tr><th scope="row">'+product(index===0)+
       '<small class="fin-state">'+financeUrl(link(scope),row.line)+(row.shared?' · Shared line':'')+'</small></th>'+
       [row.people.value,row.ct.value,row.repeats,percentage(row.oee?.value),percentage(row.efficiency.value),...laborCells,'Archived design']
-        .map(cell).join('')+'</tr>')??[];
+        .map(cell).join('')+cell(null)+'</tr>')??[];
+    })();
+    return '<details class="fin-op-overview-product" open><summary>'+html(scope.label)+'</summary>'+
+      (rows.length?table(['Product / operation','Operators','CT (s/cycle)','Cycles / piece','Equipment OEE / A × Q','Labor efficiency',
+        'Rate / person-hour','Labor / good piece','Evidence basis','Good pieces / cycle'],rows.join(''),'Product operations and cycle times · '+scope.label):
+        '<p class="fin-muted">No station assumptions are recorded for this period.</p>')+equipmentTable(scope,options)+'</details>';
   });
-  const total=(values:(string|null)[])=>values.length&&values.every(value=>value!==null)?
-    values.reduce((sum,value)=>sum+Number(value),0):null;
-  const direct=total(scopes.map(scope=>scope.laborTotal)),volume=total(scopes.map(scope=>scope.demand));
-  const batches=scopes.reduce((sum,scope)=>sum+scope.records.filter(item=>item.record.type==='actual').length,0);
-  const selectedMeasured=scopes.filter(scope=>selectedRecord(scope)?.record.type==='actual').length;
-  const currency=scopes[0]?.currency??'';
-  const cards=[
-    ['Direct labor cost',direct===null?'—':amount(direct,2),currency+' · '+periodLabel],
-    ['Weighted labor per piece',direct===null||volume===null||volume===0?'—':amount(direct/volume,4),
-      volume===0?'No forecast volume':currency+' / good piece · '+periodLabel],
-    ['Product operations',numbering.format(rows.length),periodLabel+' · product route steps'],
-    ['Measured batches',batches?numbering.format(batches):volume===0?'No production':'Pending',
-      batches?(selectedMeasured===1?'1 product uses measured labor':numbering.format(selectedMeasured)+' products use measured labor'):
-        'No recorded batches for this scope']
-  ];
-  const summary='<div class="fin-metrics fin-overview-metrics" aria-label="Manufacturing summary">'+cards.map(([label,value,caption])=>
-    '<section class="fin-metric"><div class="fin-metric-label">'+html(label)+'</div><div class="fin-summary-value"><strong class="fin-value">'+
-    html(value)+'</strong></div><small class="fin-state">'+html(caption)+'</small></section>').join('')+'</div>';
   const body='<section class="fin-panel fin-business-overview fin-op-overview"><h2>Operations and direct labor</h2>'+
-    '<p class="fin-muted">'+html(periodLabel)+' · '+html(currency)+' · Select a product for route and batch records, or a station to open its evidence.</p>'+
-    (rows.length?table(['Product / operation','Operators','CT (s/cycle)','Cycles / piece',selectedMeasured?'Equipment OEE / A × Q':'Equipment OEE','Labor efficiency',
-      'Rate / person-hour','Labor / good piece','Evidence basis'],rows.join(''),'Product operations and cycle times')+
-      (selectedMeasured?'<p class="fin-muted">A × Q is measured availability × quality. Measured route labor uses actual person-hours.</p>':''):
-      '<p class="fin-muted">No station assumptions are recorded for this period. Route records and legacy inputs can be reviewed separately.</p>')+'</section>';
-  return {summary,body};
+    '<p class="fin-muted">'+html(periodLabel)+' · '+html(options.overview.currency)+'</p>'+summaryDetails(options)+sections.join('')+'</section>';
+  return {summary:manufacturingSummary(options),body};
 }
 
 function annualLabor(scopes:Scope[],periods:OperationPageOptions['periods'],link:RecordLink) {
@@ -124,7 +213,7 @@ function annualLabor(scopes:Scope[],periods:OperationPageOptions['periods'],link
 function routeRegistry(scopes:Scope[],link:RecordLink,options:OperationPageOptions) {
   const {periodLabel,canOperate,canCalibrate,draft,linkedAssets}=options;
   return '<section class="fin-panel"><h2>Routes &amp; Batch Measurements</h2>'+
-    '<p class="fin-muted">'+html(periodLabel)+' · '+(draft?'Draft version':'Frozen version')+'</p>'+
+    '<p class="fin-muted">'+html(periodLabel)+' · '+html(options.versionLabel)+'</p>'+
     scopes.map(scope=>{
       const selected=selectedRecord(scope),archive=scope.archive;
       const actions=canOperate&&draft?'<div class="fin-actions">'+financeUrl(link(scope,'new-design'),'Submit design','fin-design-'+scope.productKey)+
@@ -141,18 +230,20 @@ function routeRegistry(scopes:Scope[],link:RecordLink,options:OperationPageOptio
         '<tr><th scope="row">'+financeUrl(link(scope,item.key),name(item),'route-'+item.key)+'</th>'+cell(item.record.reviewer)+cell(item.record.reference)+
         cell(item.issues.length?item.issues.join(' '):'Complete')+(item.key===scope.selectedKey?'<td><strong>Active '+(item.record.type==='actual'?'measured':'design')+'</strong></td>':'<td>Available for review</td>')+
         '</tr>').join('')):'<p>No station route or measured batch has been recorded for this period.</p>';
-      const hasMeasurement=scope.records.some(item=>item.record.type==='actual');
+      const batchCount=scope.records.filter(item=>item.record.type==='actual').length;
+      const operationsCount=shownDesign(scope)?.lines.reduce((count,line)=>count+line.stations.length,0)??archive?.operations.length??0;
       return '<section class="fin-op-product"><h3>'+html(scope.label)+'</h3><p>Demand '+text(scope.demand)+' good pieces · Labor basis '+
-        html(selected?name(selected):archive?'Archived design':'Existing labor basis')+'</p>'+
+        html(selected?name(selected):archive?'Archived design':'Existing labor basis')+'</p><p>Product operations '+numbering.format(operationsCount)+
+        ' · Measured batches '+numbering.format(batchCount)+'</p>'+
         (scope.rate?'<p>Calibrated rate '+html(scope.rate.rate)+' '+html(scope.rateCurrency)+'/person-hour · '+html(scope.rate.reviewer)+' · '+html(scope.rate.reference)+'</p>':'')+
         (scope.selection?'<p>Basis reviewed by '+html(scope.selection.reviewer)+' · '+html(scope.selection.reference)+'</p>':'')+
-        actions+archived+records+(hasMeasurement?'':'<p class="fin-muted">No measured batch recorded for this product and period.</p>')+'</section>';
+        actions+archived+records+(batchCount?'':'<p class="fin-muted">No measured batch recorded for this product and period.</p>')+'</section>';
     }).join('')+'</section>';
 }
 
 export function operationsPage(scopes:Scope[],link:RecordLink,options:OperationPageOptions) {
   if(!options.source){
-    if(options.view==='stations')return stationOverview(scopes,link,options.periodLabel);
+    if(options.view==='stations')return stationOverview(scopes,link,options);
     return {summary:'',body:options.view==='annual'?annualLabor(scopes,options.periods,link):routeRegistry(scopes,link,options)};
   }
   const scope=scopes.find(scope=>scope.records.some(record=>record.key===options.source));
@@ -161,7 +252,7 @@ export function operationsPage(scopes:Scope[],link:RecordLink,options:OperationP
   const actions=options.canOperate&&options.draft&&record.record.type==='design'?
     '<p>'+financeUrl(link(scope,'batch-'+record.key),'Record measured batch','fin-record-batch')+'</p>':'';
   const status=record.key===scope.selectedKey?(record.record.type==='actual'?'Active measured basis':'Active design basis'):'Reference record';
-  const access=!options.canOperate?' · Read-only access':options.draft?'':' · Frozen version · Preview only';
+  const access=!options.canOperate?' · Read-only access':options.draft?'':' · '+html(options.versionLabel)+' · Preview only';
   return {summary:'',body:'<section class="fin-panel fin-op-product"><p class="fin-muted">'+html(status)+
     access+' · Current unit labor '+text(scope.currentUnitLabor)+' '+html(scope.currency)+'/piece</p>'+
     '<p>'+financeUrl(link(scope),'Route and batch records','fin-operation-records')+'</p>'+actions+
@@ -244,4 +335,71 @@ export function operationsEditor(scope:Scope,source:string,canOperate:boolean,ca
       const mode=scope.records.find(item=>item.key===sourceKey)?.record.type??'legacy';
       return {type:'selection',sourceKey,mode};
     });
+}
+
+export function operationsCellEditor(initial:Scope,intent:string,station:string,line:string,canCalibrate:boolean):OperationEditor|undefined {
+  let scope=initial;
+  const designFor=(value:Scope)=>{
+    const row=shownDesign(value),design=value.records.find(item=>item.key===row?.designKey)?.record;
+    return design?.type==='design'?design:undefined;
+  };
+  const quoteFor=(value:Scope)=>value.quotes.find(q=>q.station===station&&q.line===line&&q.kind===intent);
+  const stationFor=(value:Scope)=>designFor(value)?.stations.find(row=>row.station===station&&row.line===line);
+  const record=(content:Record<string,unknown>,data:FormData,collection='operations')=>({collection,productKey:scope.productKey,record:{
+    ...content,reviewer:data.get('reviewer'),reference:data.get('reference')}});
+  const period=scope.period,saveLabel='Save and continue';
+  const header=(label:string)=>'<p>'+html(scope.label+(station?' · '+station:''))+'</p>'+label;
+  if(intent==='rate'){
+    const base=operationsEditor(scope,'rate',true,canCalibrate,true);
+    if(!base)return;
+    return {...base,markup:header('')+base.markup,saveLabel,apply:true,
+      rebase:(next,form)=>{
+        const before=scope.rate?.rate??'',current=next.rate?.rate??'';
+        const changed=before!==current||scope.rateCurrency!==next.rateCurrency||scope.rate?.reference!==next.rate?.reference;
+        return {before:before+' '+scope.rateCurrency,current:current+' '+next.rateCurrency,
+          candidate:String(new FormData(form).get('hourly-rate')),changed,accept:()=>{scope=next;}};
+      }};
+  }
+  const stationRecord=stationFor(scope);
+  if(!stationRecord)return;
+  if(intent==='fixture'||intent==='station'){
+    const quote=quoteFor(scope),title=quoteName(intent)+' quote';
+    return {period,title,saveLabel,apply:true,markup:header(
+      input('model','Name or model',quote?.model??'','maxlength="120" required')+
+      decimal('quote-amount','Unit quote',quote?.amount)+
+      '<label>Quote currency<select name="currency">'+currencyOptions(scope.currencies,quote?.currency??scope.currency)+'</select></label>'+
+      '<label>Purchase scope<select name="coverage">'+Object.entries(quoteScopes).filter(([key])=>intent==='fixture'||key!=='tooling')
+        .map(([key,label])=>'<option value="'+key+'" '+((quote?.coverage??'pending')===key?'selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
+      input('reviewer','Reviewed by',quote?.reviewer??'','maxlength="120" required')+
+      input('reference','Evidence reference',quote?.reference??'','maxlength="200" required')),
+      submit:data=>record({line,station,kind:intent,model:data.get('model'),amount:data.get('quote-amount'),currency:data.get('currency'),
+        coverage:data.get('coverage')},data,'operationsQuote'),
+      rebase:(next,form)=>{
+        if(!stationFor(next))return null;
+        const old=quoteFor(scope),current=quoteFor(next),label=(quote:typeof old)=>quote?quote.amount+' '+quote.currency+' · '+quote.model:'Quote pending';
+        return {before:label(old),current:label(current),candidate:String(new FormData(form).get('quote-amount')),
+          changed:JSON.stringify(old)!==JSON.stringify(current),accept:()=>{scope=next;}};
+      }};
+  }
+  if(!Object.hasOwn(designFields,intent)||shownDesign(scope)?.record.type!=='design')return;
+  const field=intent as DesignField,title=designFields[field];
+  const read=(value:Scope)=>field==='oee'?designFor(value)?.lines.find(item=>item.line===line)?.oee:stationFor(value)?.[field];
+  // Recompute from the current route after a rebase, applying only the source field opened by the editor.
+  const revision='Route edit '+crypto.randomUUID().slice(0,12);
+  return {period,title,saveLabel,apply:true,markup:header(decimal('station-value',title,read(scope)??'',field==='ct')+
+    '<label>Design action<select name="design-action"><option value="adopt">Revise and use this design</option>'+
+    '<option value="register">Register design for review</option></select></label>'+evidence),
+    submit:data=>{
+      const design=designFor(scope),value=String(data.get('station-value')??'').trim()||null;
+      const prior=read(scope)??null;
+      if(!design||prior===value||prior!==null&&value!==null&&/^\d+(\.\d+)?$/.test(value)&&Number(prior)===Number(value))return null;
+      const change=record({type:'design',revision,lines:design.lines.map(item=>field==='oee'&&item.line===line?{...item,oee:value}:item),
+        stations:design.stations.map(item=>field!=='oee'&&item.station===station&&item.line===line?{...item,[field]:value}:item)},data);
+      return data.get('design-action')==='register'?change:[change,record({type:'selection',sourceKey:'new-design',mode:'design'},data)];
+    },
+    rebase:(next,form)=>{
+      if(shownDesign(next)?.record.type!=='design'||!stationFor(next))return null;
+      const before=read(scope)??'—',current=read(next)??'—';
+      return {before,current,candidate:String(new FormData(form).get('station-value')),changed:before!==current,accept:()=>{scope=next;}};
+    }};
 }

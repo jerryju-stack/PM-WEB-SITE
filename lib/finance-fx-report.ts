@@ -6,12 +6,13 @@ import {financeBridges} from './finance-bridges.ts';
 import type {BridgeSide} from './finance-bridges.ts';
 import {Decimal} from './finance-decimal.ts';
 import {archived} from './finance-business.ts';
-import {caseFinanceRate,financeCurrencyScales} from './finance-fx.ts';
+import {caseFinanceRate,financeCurrencyScales,fxEquivalences} from './finance-fx.ts';
 
 const exact=(value:CalculationOutput['exact'])=>value?new Decimal(BigInt(value.numerator),BigInt(value.denominator)):null;
 
 export function financeFxBasis(s:FinanceSnapshot){
-  return s.policy.fx?{kind:'version' as const,snapshot:s.policy.fx}:
+  return s.policy.fx?{kind:'version' as const,snapshot:s.policy.fx,
+    ...(s.policy.fx.quotes?{equivalences:fxEquivalences(s.policy.currencyScales,s.policy.fx)}:{})}:
     archived(s)?{kind:'archived_workbook' as const,snapshot:null}:
     s.inputs.some(row=>row.metricKey==='fx_to_base')?{kind:'legacy_period_rates' as const,snapshot:null}:
     {kind:'missing' as const,snapshot:null};

@@ -19,6 +19,8 @@ export type AssetRecord={
   basis:string;allocations:Shares;orderPeriod:string;servicePeriod:string;life:number;residual:string;gross:string|null;payments:Payment[];
   estimate?:{key:string;amount:string};
   supplier?:string;partNumber?:string;quantity?:number;
+  stationItem?:{station:string;kind:'fixture'|'station'};
+  actualInvestment?:true;
 };
 export type CapitalEstimate={
   kind:'estimate';estimateId:string;title:string;category:AssetRecord['category'];productKey:string;period:string;
@@ -36,6 +38,8 @@ export type CapitalRecord=AssetRecord|CapitalEstimate|RecoveryRecord|TermsRecord
 export type CapitalRow<T extends CapitalRecord=CapitalRecord>=FinanceInput&{conversion:{capital:T}};
 export const capitalRows=(s:FinanceSnapshot)=>s.inputs.filter(isCapitalInput) as CapitalRow[];
 export const capitalAssets=(s:FinanceSnapshot)=>capitalRows(s).filter(row=>row.conversion.capital.kind==='asset') as CapitalRow<AssetRecord>[];
+export const manufacturingAsset=(record:CapitalRecord|undefined)=>record?.kind==='asset'&&!!record.lineId&&
+  (record.category==='line'||record.category==='in_house_tooling'||!!record.stationItem);
 export const capitalEstimates=(s:FinanceSnapshot)=>capitalRows(s).filter(row=>row.conversion.capital.kind==='estimate') as CapitalRow<CapitalEstimate>[];
 export const capitalOrdinal=(s:FinanceSnapshot,key:string)=>Number(s.periods.find(item=>item.key===key)?.metadata.ordinal);
 export const capitalQuoteRows=(s:FinanceSnapshot)=>businessInputs(s).filter(row=>row.conversion.businessField==='tooling'&&row.conversion.assetKey);
@@ -128,6 +132,18 @@ function parseAsset(s:FinanceSnapshot,raw:Record<string,unknown>,currency:string
     if(quantity<1)fail('Enter a positive asset quantity.');
     result.quantity=quantity;
   }
+  if(raw.stationItem!=null){
+    const item=obj(raw.stationItem,['station','kind']),station=financeKey(item.station);
+    if(!lineId||category!=='equipment'||(item.kind!=='fixture'&&item.kind!=='station'))return fail('Choose a manufacturing fixture or station.');
+    const known=s.inputs.some(row=>row.metricKey==='p09.design'&&
+      (row.conversion.operations as {stations:{line:string;station:string}[]}).stations.some(entry=>entry.line===lineId&&entry.station===station));
+    if(!known)return fail('Choose a station on the selected manufacturing line.');
+    result.stationItem={station,kind:item.kind};
+  }
+  if(raw.actualInvestment!==undefined){
+    if(raw.actualInvestment!==true||!manufacturingAsset(result))return fail('Choose a manufacturing investment on a physical line.');
+    result.actualInvestment=true;
+  }
   const quotes=capitalQuoteRows(s).filter(row=>row.conversion.assetKey?.toLowerCase()===assetId.toLowerCase());
   if(quotes.some(row=>row.conversion.archiveCapitalized))fail('This archived supplier tool is already included in the Financials capital schedule.');
   if(quotes.length&&(category!=='supplier_tooling'||gross!==null||quotes.some(row=>!allocations.some(allocation=>allocation.productKey===row.productKey))))
@@ -204,7 +220,7 @@ export function applyCapitalChange(s:FinanceSnapshot,value:unknown,selected:stri
   let record:CapitalRecord,key:string,scope:string,productKey:string|null=null;
   if(kind==='asset'){
     record=parseAsset(s,obj(raw,['kind','assetId','title','category','mode','purchaseReference','meReference','lineId','basis','allocations',
-      'orderPeriod','servicePeriod','life','residual','gross','payments','estimate','supplier','partNumber','quantity']),currency);
+      'orderPeriod','servicePeriod','life','residual','gross','payments','estimate','supplier','partNumber','quantity','stationItem','actualInvestment']),currency);
     key=identity(kind,record.assetId);scope=record.orderPeriod;
   }else if(kind==='estimate'){
     record=parseEstimate(s,obj(raw,['kind','estimateId','title','category','productKey','period','gross','life','reference','cashInputKey','quoteKeys']),currency);
@@ -226,6 +242,21 @@ export function applyCapitalChange(s:FinanceSnapshot,value:unknown,selected:stri
     key=identity(kind,'project');
   }else return fail('Unknown investment source.');
   const previous=capitalRows(s).find(row=>row.key===key);
+  const oldAsset=previous?.conversion.capital;
+  if(manufacturingAsset(oldAsset)&&(record.kind!=='asset'||oldAsset?.kind!=='asset'||oldAsset.actualInvestment&&!record.actualInvestment||record.category!==oldAsset.category||
+    record.lineId!==oldAsset.lineId||record.stationItem?.station!==oldAsset.stationItem?.station||record.stationItem?.kind!==oldAsset.stationItem?.kind))
+    fail('A registered manufacturing investment must keep its physical identity.');
+  if(record.kind==='asset'&&manufacturingAsset(record)){
+    const asset=record;
+    const item=asset.stationItem;
+    if(item&&s.sources.some(source=>{
+      const quote=source.metadata.stationQuote as {line:string;station:string;kind:string;coverage:string}|undefined;
+      return quote?.line===asset.lineId&&quote.station===item.station&&quote.kind===item.kind&&['line','tooling'].includes(quote.coverage);
+    }))fail('This item is included in another purchase and cannot be registered separately.');
+    if(capitalAssets(s).some(row=>row.key!==key&&row.conversion.capital.lineId===asset.lineId&&
+      row.conversion.capital.category===asset.category&&row.conversion.capital.stationItem?.kind===asset.stationItem?.kind&&
+      row.conversion.capital.stationItem?.station===asset.stationItem?.station))fail('Edit the existing investment for this physical item.');
+  }
   if(change.key!==undefined&&change.key!==key||previous&&change.key===undefined)fail('Open the existing source row to update this identity.');
   if(!selected.includes(scope)||seen.has(key))fail('Use a unique source row within the preview period range.');
   seen.add(key);

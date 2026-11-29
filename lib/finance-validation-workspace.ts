@@ -33,8 +33,8 @@ export function validationWorkspace(s:FinanceSnapshot,all:CostRow[],period:strin
   const selected=all.filter(row=>row.module==='validation'&&(!product||row.conversion.cost.allocations.some(item=>item.productKey===product)));
   type RecordItem={key:string;period:string;phase:ValidationPhase;part:string|null;original:Decimal;converted:Decimal|null};
   for(const row of selected){
-    const {cost}=row.conversion,reference=reviewed?quoteReference(row):null,code=row.currency??currency;
-    const key=reference?'dv-'+reference.row:row.key;
+    const {cost,commitmentKey}=row.conversion,reference=reviewed&&!commitmentKey?quoteReference(row):null,code=row.currency??currency;
+    const key=commitmentKey??(reference?'dv-'+reference.row:row.key);
     const spec=reference?quotes.get(reference.row):undefined;
     const group=groups.get(key)??{row:reference?.row??null,title:reference?
       spec?.description||'Quote specification '+reference.row:cost.title,products:new Set<string>(),records:[],evidence:spec};

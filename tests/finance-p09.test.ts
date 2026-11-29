@@ -11,6 +11,7 @@ import {openStore} from '../lib/database.ts';
 import {accountService} from '../lib/accounts.ts';
 import {policy} from '../lib/policy.ts';
 import {laborScenario} from './fixtures/finance-p06.ts';
+import {capitalChange,capitalRange,p11Scenario,t5Asset} from './fixtures/finance-p11.ts';
 
 const effectivePeriod={from:'year-1',to:'year-1'};
 const evidence={reviewer:'Review owner',reference:'Synthetic work study'};
@@ -20,6 +21,25 @@ const station={line:line.line,station:'S10',operation:'Join',people:'2',ct:'30',
 const design=(revision:string,repeats='1')=>({type:'design',revision,lines:[line],stations:[{...station,repeats}]});
 const select=(sourceKey:string,mode='design')=>({type:'selection',sourceKey,mode});
 const rate={type:'rate',rate:'60'};
+
+test('Manufacturing registers one investment per physical item and respects bundled quotes in both directions',()=>{
+  const route=applyFinanceChanges(p11Scenario(),[command(design('ME'))],effectivePeriod).candidate;
+  const item={...t5Asset,lineId:line.line,actualInvestment:true,stationItem:{kind:'fixture',station:station.station}};
+  const quote=(coverage:string)=>({collection:'operationsQuote',productKey:'product-a',record:{...evidence,line:line.line,
+    station:station.station,kind:'fixture',model:'Fixture',amount:'10000',currency:route.currency,coverage}});
+  const bundled=applyFinanceChanges(route,[quote('line')],effectivePeriod).candidate;
+  assert.throws(()=>applyFinanceChanges(bundled,[capitalChange(item)],capitalRange),/included in another purchase/);
+  const separate=applyFinanceChanges(bundled,[quote('standalone')],effectivePeriod).candidate;
+  const registered=applyFinanceChanges(separate,[capitalChange(item)],capitalRange);
+  const base=registered.candidate,key=registered.fields[0].key;
+  assert.throws(()=>applyFinanceChanges(base,[quote('tooling')],effectivePeriod),/already has a separately registered/);
+  assert.throws(()=>applyFinanceChanges(base,[capitalChange({...item,assetId:'duplicate'})],capitalRange),/existing investment for this physical item/);
+  assert.throws(()=>applyFinanceChanges(base,[capitalChange({...item,stationItem:{...item.stationItem,station:'unknown'}})],capitalRange),/Choose a station/);
+  const updated=applyFinanceChanges(base,[capitalChange({...item,gross:'10500'},key)],capitalRange).candidate;
+  assert.equal(updated.inputs.filter(row=>row.metricKey==='p11.asset').length,1);
+  assert.equal(calculateFinance(updated).metrics.capital_payments.displayValue,'10500.00');
+  assert.equal(calculateFinance(updated).periodic[1].depreciation.displayValue,'5250.00');
+});
 
 test('P09 cycle output, repeat count, shared time, OEE and labor efficiency are independently scoped',()=>{
   let snapshot=laborScenario();
@@ -92,4 +112,61 @@ test('P09 service gates finance calibration, persists revisions, and refuses ado
     assert.throws(()=>service.save(me,'demo',draft.id,{requestKey:'forge',reason:'Injection test',revision,snapshot:forged},context),/revision-bound/);
     assert.equal(service.get(me,'demo',draft.id).revision,revision);
   } finally {store.db.close();}
+});
+
+test('P09 atomically revises and adopts a design, and keeps station quotes outside financial calculations',()=>{
+  process.env.ADMIN_PASSWORD='Synthetic-P09-Verification';
+  const store=openStore(mkdtempSync(join(tmpdir(),'finance-p09-atomic-'))),service=financeService(store),admin=store.get('users','admin');
+  const context={actorId:admin.uid,actorUid:admin.uid,actorName:admin.name,requestId:'p09-atomic-test'};
+  const project='m03',operations=new URLSearchParams({period:'year-1',module:'operations'});
+  try{
+    store.put('projects',{id:project,title:'M03 checks'});
+    const version=service.create(admin,project,{requestKey:'create',reason:'Synthetic baseline',snapshot:laborScenario()},context).id;
+    const member=accountService(store).create(admin,{id:'m03-me',name:'Manufacturing',role:'editor',password:'Synthetic-M03-ME'},context)!;
+    policy(store).setMember(admin,project,member.id,'finance-operations',context);
+    const me=store.get('users',member.loginName);
+    const request=(revision:number,changes:ReturnType<typeof command>[])=>({requestKey:'review-'+revision,revision,
+      reason:'Synthetic manufacturing check',effectivePeriod,changeSet:changes});
+    const prepare=(body:ReturnType<typeof request>,actor=me)=>{
+      const preview=service.panelPreview(actor,project,version,body);
+      return {preview,body:{...body,requestKey:'write-'+body.revision,
+        candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion}};
+    };
+    service.save(admin,project,version,prepare(request(0,[command(rate)]),admin).body,context);
+    const combo=[command(design('D1')),command(select('new-design'))];
+    const wrong=[combo[0],command(select('new-design'),'product-b')];
+    assert.throws(()=>service.preview(me,project,version,request(1,wrong)),/same product and period/);
+    assert.throws(()=>service.preview(me,project,version,request(1,[combo[0],command(rate)])),(error:any)=>error.status===403);
+    const draftOnly=prepare(request(1,[command(design('For review'))]));
+    assert.deepEqual(draftOnly.preview.operations!.before,draftOnly.preview.operations!.after);
+    service.save(me,project,version,draftOnly.body,context);
+    assert.throws(()=>service.preview(me,project,version,request(1,combo)),(error:any)=>error.status===409);
+    const adoption=prepare(request(2,combo));
+    assert.equal(adoption.preview.fields.length,2);
+    const rejected={...adoption.body,candidateSha256:'0'.repeat(64)};
+    assert.throws(()=>service.save(me,project,version,rejected,context),(error:any)=>error.status===409);
+    assert.equal(service.get(me,project,version).snapshot.inputs.filter(row=>row.metricKey==='p09.design').length,1);
+    const result=service.save(me,project,version,adoption.body,context);
+    assert.equal(result.revision,3);
+    assert.deepEqual(service.save(me,project,version,adoption.body,context),result);
+    operations.set('version',version);
+    assert.equal(service.workspace(me,project,operations).operations![0].selectedKey,adoption.preview.fields[0].key);
+    const quote={collection:'operationsQuote',productKey:'product-a',record:{...evidence,line:line.line,station:station.station,
+      kind:'fixture',model:'Fixture 1',amount:'0',currency:'USD',coverage:'line'}};
+    const quoteChange=prepare(request(3,[quote]));
+    assert.deepEqual(quoteChange.preview.operations!.before,quoteChange.preview.operations!.after);
+    const receipt=service.save(me,project,version,quoteChange.body,context);
+    assert.equal(receipt.calculationSha256,adoption.preview.calculationSha256);
+    assert.equal(service.workspace(me,project,operations).operations![0].quotes[0].amount,'0.00');
+    assert.equal(service.save(me,project,version,prepare(request(4,[quote])).body,context).revision,4);
+    const forged=service.get(me,project,version).snapshot;
+    delete forged.sources.find(row=>row.metadata.stationQuote)!.metadata.stationQuote;
+    assert.throws(()=>service.save(me,project,version,{requestKey:'forged',reason:'Injection test',revision:4,snapshot:forged},context),
+      /revision-bound/);
+    const prepared=prepare(request(4,[command(design('After approval'))]));
+    const state=service.project(admin,project);
+    const approval=service.freeze(admin,project,version,{requestKey:'freeze',reason:'Synthetic approval',revision:4,stateRevision:state.stateRevision},context);
+    assert.throws(()=>service.save(me,project,version,prepared.body,context),(error:any)=>error.status===409);
+    assert.equal(service.get(me,project,version).revision,approval.revision);
+  }finally{store.db.close();}
 });

@@ -7,13 +7,27 @@ import {openStore} from '../lib/database.ts';
 import {financeDigest,financeService} from '../lib/finance.ts';
 import {financeSnapshot} from '../lib/finance-contracts.ts';
 import {Decimal} from '../lib/finance-decimal.ts';
-import {convertFinanceAmount,financeCurrencyScales,readFxSnapshot} from '../lib/finance-fx.ts';
+import {convertFinanceAmount,financeCurrencyScales,fxEquivalences,fxRate,readFxSnapshot} from '../lib/finance-fx.ts';
 import {calculateFinance} from '../lib/finance-calculation.ts';
 import {compareFinanceFx,displayFinance} from '../lib/finance-fx-report.ts';
 import {FinanceBridgeInputs} from '../lib/finance-bridge-inputs.ts';
 import {applyFinanceChanges} from '../lib/finance-preview.ts';
 import type {FinanceSnapshot} from '../lib/finance-contracts.ts';
 import {mixedFxScenario,testFx} from './fixtures/finance-fx.ts';
+
+test('Original quote directions rebase exactly and disconnected currencies remain pending',()=>{
+  const raw={...testFx,rates:{},quotes:[{from:'USD',to:'CNY',rate:'6.82'},{from:'EUR',to:'USD',rate:'1.15'}]};
+  const underCny=readFxSnapshot({...raw,base:'CNY'},financeCurrencyScales);
+  const underUsd=readFxSnapshot({...raw,base:'USD'},financeCurrencyScales);
+  assert.deepEqual(underCny.quotes,raw.quotes);
+  for(const state of [underCny,underUsd]){
+    assert.equal(fxRate(financeCurrencyScales,state,'EUR','CNY')?.text(3),'7.843');
+    assert.equal(fxRate(financeCurrencyScales,state,'JPY','CNY'),null);
+    assert(fxEquivalences(financeCurrencyScales,state).some(row=>row.from==='USD'&&row.to==='CNY'&&row.rate==='6.82'));
+  }
+  assert.deepEqual(fxRate(financeCurrencyScales,underCny,'CNY','EUR')?.exact(),fxRate(financeCurrencyScales,underUsd,'CNY','EUR')?.exact());
+  assert.throws(()=>readFxSnapshot({...raw,quotes:[...raw.quotes,{from:'EUR',to:'CNY',rate:'8'}]},financeCurrencyScales),/conflicting rates/);
+});
 import {laborScenario} from './fixtures/finance-p06.ts';
 import {engineeringCost} from './fixtures/finance-p10.ts';
 import {capitalChange,t5Agreement,t5Asset} from './fixtures/finance-p11.ts';
@@ -178,10 +192,6 @@ test('version FX preview, audit, freeze restrictions, cloning, rate isolation an
     const a=service.get(user,p,parent.id);
     const b=service.get(user,p,child.id);
     assert.deepEqual(a.snapshot.policy.fx,b.snapshot.policy.fx);
-    const imported=structuredClone(b.snapshot);
-    delete imported.policy.fx;
-    const importCopy=service.create(user,p,{requestKey:'import-parent',reason:'TEST JSON-based copy',parentId:parent.id,parentRevision:1,snapshot:imported},ctx);
-    assert.deepEqual(service.get(user,p,importCopy.id).snapshot.policy.fx,a.snapshot.policy.fx);
     const settings={requestKey:'edit-fx',reason:'TEST change EUR rate',revision:0,fxSettings:{currency:'USD',snapshot:revised}};
     assert.throws(()=>service.previewFx(user,p,parent.id,{...settings,revision:1}),/Frozen/);
     const preview=service.previewFx(user,p,child.id,settings);
@@ -205,6 +215,11 @@ test('version FX preview, audit, freeze restrictions, cloning, rate isolation an
     assert.ok(missing.missingFx.some(issue=>issue.includes('JPY → USD')));
     assert.throws(()=>service.save(user,p,child.id,{...incomplete,candidateSha256:missing.candidateSha256},ctx),/JPY → USD/);
     expected=service.calculation(user,p,child.id).calculationSha256;
+    service.freeze(user,p,child.id,{requestKey:'approve-child',reason:'TEST release shared draft slot',revision:1,stateRevision:1},ctx);
+    const imported=structuredClone(b.snapshot);
+    delete imported.policy.fx;
+    const importCopy=service.create(user,p,{requestKey:'import-parent',reason:'TEST JSON-based copy',parentId:parent.id,parentRevision:1,snapshot:imported},ctx);
+    assert.deepEqual(service.get(user,p,importCopy.id).snapshot.policy.fx,a.snapshot.policy.fx);
   }finally{store.db.close();}
   const reopened=openStore(directory);
   try{assert.equal(financeService(reopened).calculation(reopened.get('users','admin'),p,childId).calculationSha256,expected);}

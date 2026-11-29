@@ -81,9 +81,7 @@ try{
     const region=page.getByRole('region',{name:'Factory cost breakdown'});
     const table=region.locator('table');
     assert.deepEqual(await table.locator('thead th').allTextContents(),['Expense','Period total','Per piece']);
-    const [total,perPiece]=await table.locator('tbody tr').first().locator('td').allInnerTexts();
-    assert.match(total,/^-?[\d,]+\.\d{2}$/);
-    assert.match(perPiece,/^-?[\d,]+\.\d{4}$/);
+    assert.deepEqual(await table.locator('tbody tr').first().locator('td').allInnerTexts(),['1,395.26','1.7441']);
     await page.evaluate(()=>document.fonts.ready);
     const offsets=await table.evaluate(factoryOffsets);
     await region.screenshot({path:join(evidence,'factory-center-2019-'+width+'.png')});

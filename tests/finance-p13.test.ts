@@ -168,6 +168,7 @@ test('P13 compares saved stage and bulk-imported drafts, keeps sources on both s
       assert.equal(data.sourceTrace.record.reference,'Supplier quote Q-01');
       assert.equal(data.sourceRevisionChanged,false);
     }
+    const approved=await request(versions+'/freeze',{requestKey:'p13-approve-draft',reason:'Approve reviewed stage',revision:1,stateRevision:1});
     const changed=structuredClone(base);
     changed.name='Bulk import · simulated';changed.sources[0].owner='Independent document steward';
     for(const field of ['vehicles','sales_price','part_price'])changed.inputs.find(row=>row.key===key(base,field))!.value=
@@ -177,6 +178,7 @@ test('P13 compares saved stage and bulk-imported drafts, keeps sources on both s
     assert.equal(imported.data.npv.reconciled,true);
     assert.equal(imported.data.npv.unexplained,false);
     assert.equal(imported.changes.filter(change=>change.scope==='driver').length,3);
+    await request('/versions/'+bulk.id+'/freeze',{requestKey:'p13-approve-bulk',reason:'Approve bulk import',revision:0,stateRevision:approved.stateRevision});
     const metadata=structuredClone(base);metadata.name='Evidence-only revision';metadata.sources[0].owner='Different source steward';
     const evidence=await request('/versions',{requestKey:'p13-evidence',reason:'Evidence only',snapshot:metadata});
     const neutral=(await request('/workspace?module=compare&from='+original.id+'&to='+evidence.id)).comparisonReport;

@@ -4,6 +4,7 @@ import {archived,businessSlug} from './finance-business.ts';
 import {invalid} from './contracts.ts';
 import {Decimal,ONE,sum,ZERO} from './finance-decimal.ts';
 import {sourceFinanceCurrency} from './finance-fx.ts';
+import {capitalAssets} from './finance-capital.ts';
 
 export const OPERATIONS_VERSION='P09.1';
 const hour=Decimal.from(3600);
@@ -24,6 +25,13 @@ type Actual={type:'actual';designKey:string;batch:string;date:string;revision:st
 type Rate={type:'rate';rate:string};
 type Selection={type:'selection';sourceKey:string;mode:'design'|'actual'|'legacy'};
 export type OperationsRecord=(Design|Actual|Rate|Selection)&{reviewer:string;reference:string};
+const quoteCoverage={pending:'Scope pending',standalone:'Purchased separately',line:'Included in line',tooling:'Included in in-house tooling'} as const;
+export type OperationsQuote={
+  line:string;station:string;kind:'fixture'|'station';model:string;amount:string;currency:string;
+  coverage:keyof typeof quoteCoverage;reviewer:string;reference:string
+};
+export const operationsQuotes=(s:FinanceSnapshot)=>s.sources.filter(row=>isOperationsSource(row)&&row.metadata.stationQuote)
+  .map(row=>row.metadata.stationQuote as OperationsQuote);
 type OperationsRow=FinanceInput&{productKey:string;conversion:{operations:OperationsRecord}};
 const operations=(row:FinanceInput)=>row as OperationsRow;
 const keyOf=(row:OperationsRow)=>row.conversion.operations;
@@ -53,6 +61,42 @@ const validDate=(value:unknown)=>{
 };
 const nullableTime=(value:unknown)=>value===null?null:number(value,'cycle time in seconds');
 const fraction=(value:unknown,name:string)=>number(value,name,{max:1});
+
+export function applyOperationsQuote(s:FinanceSnapshot,raw:unknown,periods:string[]) {
+  const change=object(raw,['collection','productKey','record']);
+  const product=financeKey(change.productKey),period=periods[0];
+  if(!supportsOperations(s)||periods.length!==1||!s.products.some(row=>row.key===product&&row.metadata.active!==false)||
+    !s.periods.some(row=>row.key===period&&Number(row.metadata.ordinal)>0))return fail('Choose an active product and production period.');
+  const rec=object(change.record,['line','station','kind','model','amount','currency','coverage','reviewer','reference']);
+  const line=financeKey(rec.line),station=financeKey(rec.station);
+  const scope=operationsIndex(s).scope(product,period);
+  const design=scope.design??scope.items.find(row=>keyOf(row).type==='design');
+  const model=design&&keyOf(design);
+  if(model?.type!=='design'||!model.stations.some(row=>row.station===station&&row.line===line))
+    return fail('Choose an available physical line and station for this product and period.');
+  const {kind,coverage}=rec;
+  if(kind!=='fixture'&&kind!=='station')return fail('Choose Fixture or Station.');
+  if(typeof coverage!=='string'||!Object.hasOwn(quoteCoverage,coverage)||coverage==='tooling'&&kind==='station')
+    return fail('Choose a valid purchase scope.');
+  if((coverage==='line'||coverage==='tooling')&&capitalAssets(s).some(row=>{
+    const asset=row.conversion.capital;
+    return asset.lineId===line&&asset.stationItem?.station===station&&asset.stationItem.kind===kind;
+  }))return fail('This item already has a separately registered manufacturing investment.');
+  const currency=sourceFinanceCurrency(s,rec.currency),scale=s.policy.currencyScales[currency];
+  const amount=number(rec.amount,'unit quote',{zero:true});
+  if((amount.split('.')[1]?.length??0)>scale)return fail('Unit quote exceeds the currency precision.');
+  const quote:OperationsQuote={line,station,kind,currency,amount:q(amount).text(scale),coverage:coverage as OperationsQuote['coverage'],
+    model:label(rec.model,'name or model'),reviewer:label(rec.reviewer,'reviewer'),reference:label(rec.reference,'quote evidence',200)};
+  const key=id('quote',line,station,kind);
+  const previous=s.sources.find(row=>row.key===key)?.metadata.stationQuote as OperationsQuote|undefined;
+  s.sources=s.sources.filter(row=>row.key!==key).concat({key,system:'Manufacturing station quote',
+    externalKey:quote.reference,fingerprint:null,sheet:null,cell:null,owner:quote.reviewer,observation:'budget',mappingStatus:'reference_only',
+    originalCurrency:currency,originalUnit:kind==='fixture'?'set':'station',originalPeriod:'Lifecycle',effectiveFrom:s.asOf,effectiveTo:null,
+    metadata:{stationQuote:quote}});
+  const describe=(row:OperationsQuote)=>row.model+' · '+row.amount+' '+row.currency+' · '+quoteCoverage[row.coverage];
+  return {collection:'operationsQuote',key,metricKey:'p09.quote',period,productKey:product,sourceKey:key,
+    unit:'record',currency,before:null,after:{coefficient:'1',scale:0},beforeLabel:previous?describe(previous):'Quote pending',afterLabel:describe(quote)};
+}
 
 export function applyOperationsChange(s:FinanceSnapshot,raw:unknown,periods:string[]) {
   if(!supportsOperations(s)||periods.length!==1)fail('Choose one production period in a manufacturing version.');

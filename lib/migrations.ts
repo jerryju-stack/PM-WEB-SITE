@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import {indexMissingHistory} from './history-index.ts';
-import {createFinanceSchema} from './finance-schema.ts';
+import {addSharedFinanceDrafts,createFinanceSchema} from './finance-schema.ts';
 export type Migration = { version: number; name: string; up: (db: DatabaseSync) => void };
 export const migrations: Migration[] = [{
   version: 1, name: 'resource_versions',
@@ -165,6 +165,26 @@ export const migrations: Migration[] = [{
 }, {
   version:11,name:'project_finance_contract',
   up:createFinanceSchema,
+},{
+  version:12,name:'one_shared_finance_draft',
+  up:addSharedFinanceDrafts,
+},{
+  version:13,name:'discard_and_replace_shared_finance_draft',
+  up(db){
+    db.exec(`
+      ALTER TABLE finance_versions ADD COLUMN discarded_at TEXT
+        CHECK(discarded_at IS NULL OR (status='draft' AND draft_access='history'));
+      DROP TRIGGER finance_draft_access_update;
+      CREATE TRIGGER finance_draft_access_update BEFORE UPDATE OF draft_access ON finance_versions
+        WHEN OLD.draft_access<>NEW.draft_access AND OLD.draft_access<>'legacy_review'
+        AND NOT (OLD.draft_access='shared' AND NEW.draft_access='history' AND OLD.discarded_at IS NULL AND NEW.discarded_at IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT,'Finance draft access is immutable'); END;
+      CREATE TRIGGER finance_draft_discard_guard BEFORE UPDATE OF discarded_at ON finance_versions
+        WHEN OLD.discarded_at IS NOT NEW.discarded_at AND NOT
+        (OLD.status='draft' AND OLD.draft_access='shared' AND NEW.draft_access='history' AND OLD.discarded_at IS NULL)
+        BEGIN SELECT RAISE(ABORT,'Only a current shared finance draft can be discarded'); END;
+    `);
+  },
 }];
 /** Each migration and its marker commit together. Failed migrations can be retried on next open. */
 export function applyMigrations(db: DatabaseSync, steps: Migration[] = migrations) {

@@ -133,7 +133,7 @@ test('P04 downstream audit/receipt failure rolls back data, revision, pointers a
       f.store.db.exec("CREATE TRIGGER injected_failure BEFORE INSERT ON "+target+" BEGIN SELECT RAISE(ABORT,'P04 injected failure'); END;");
       assert.throws(()=>f.service.save(f.actor,'p',r.id,command('rollback-save',candidate,0),f.context),/P04 injected failure/);
       assert.throws(()=>f.service.freeze(f.actor,'p',r.id,{requestKey:'rollback-freeze',reason:'test',revision:0,stateRevision:0},f.context),/P04 injected failure/);
-      assert.throws(()=>f.service.create(f.actor,'p',command('rollback-create'),f.context),/P04 injected failure/);
+      assert.throws(()=>f.service.create(f.actor,'other',command('rollback-create'),f.context),/P04 injected failure/);
       assert.deepEqual(tables(f.store),before);
       f.store.db.exec('DROP TRIGGER injected_failure');
     }
@@ -168,7 +168,7 @@ test('P04 migration 10 -> 11 is atomic, preserves legacy data and empty finance,
   assert.equal(db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get()!.v,10);
   const before={projects:db.prepare('SELECT * FROM projects').all(),articles:db.prepare('SELECT * FROM articles').all(),users:db.prepare('SELECT * FROM users').all(),groups:db.prepare('SELECT * FROM permission_groups').all()};
   const step=migrations.find(m=>m.version===11)!;
-  assert.ok(step);assert.equal(migrations.at(-1)!.version,11);
+  assert.ok(step);
   assert.throws(()=>applyMigrations(db,[...migrations.filter(m=>m.version<11),{...step,up(db){step.up(db);db.exec('INSERT INTO p04_injected_missing_table VALUES(1)');}}]),/p04_injected/);
   assert.equal(db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get()!.v,10);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='finance_versions'").get(),undefined);
@@ -177,7 +177,8 @@ test('P04 migration 10 -> 11 is atomic, preserves legacy data and empty finance,
   try {
     for(const t of ['projects','articles','users'] as const)assert.deepEqual(store.db.prepare('SELECT * FROM '+t).all(),before[t]);
     const actor=store.get('users','admin'),service=financeService(store);
-    assert.deepEqual(service.project(actor,'p'),{projectId:'p',state:'empty',versions:[],approvedBaselineId:null,currentVersionId:null,stateRevision:0});
+    assert.deepEqual(service.project(actor,'p'),{projectId:'p',state:'empty',versions:[],approvedBaselineId:null,currentVersionId:null,
+      stateRevision:0,sharedDraft:{version:null,candidates:[],canCreate:true,canReplace:false,canApprove:true,canEditModules:true,parent:null}});
     const context={actorId:actor.uid,actorUid:actor.uid,actorName:actor.name,requestId:'migration-evidence'};
     const r=service.create(actor,'p',command('seed-synthetic'),context);
     service.freeze(actor,'p',r.id,{requestKey:'freeze',reason:'synthetic',revision:0,stateRevision:0},context);
@@ -196,5 +197,5 @@ test('P04 migration 10 -> 11 is atomic, preserves legacy data and empty finance,
   for(const table of financeTables)assert.ok(beforeBackup.tables[table]);
   assert.equal(beforeBackup.tables.finance_events.count,3);assert.equal(beforeBackup.tables.finance_receipts.count,3);
   // Evidence is a public synthetic summary; no private CQA cells, amounts or credentials are exported.
-  if(process.env.P04_EVIDENCE_PATH)writeFileSync(process.env.P04_EVIDENCE_PATH,JSON.stringify({schemaBefore:10,schemaAfter:11,migrationFailureRolledBack:true,legacyPreserved:true,emptyLegacyFinance:true,secondStartupStable:true,backupVerified:true,restoreEqual:true,financeTables:financeTables.map(t=>({table:t,count:beforeBackup.tables[t].count,sha256:beforeBackup.tables[t].sha256})),foreignKeyCheck:'ok'},null,2)+'\n');
+  if(process.env.P04_EVIDENCE_PATH)writeFileSync(process.env.P04_EVIDENCE_PATH,JSON.stringify({schemaBefore:10,schemaAfter:migrations.at(-1)!.version,migrationFailureRolledBack:true,legacyPreserved:true,emptyLegacyFinance:true,secondStartupStable:true,backupVerified:true,restoreEqual:true,financeTables:financeTables.map(t=>({table:t,count:beforeBackup.tables[t].count,sha256:beforeBackup.tables[t].sha256})),foreignKeyCheck:'ok'},null,2)+'\n');
 });

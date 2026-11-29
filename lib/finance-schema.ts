@@ -108,3 +108,46 @@ export function createFinanceSchema(db:DatabaseSync) {
   }
   for(const [id,name,caps] of groups) db.prepare('INSERT INTO permission_groups VALUES(?,?,?)').run(id,name,JSON.stringify(caps));
 }
+
+export function addSharedFinanceDrafts(db:DatabaseSync) {
+  db.exec(`
+    ALTER TABLE finance_versions ADD COLUMN draft_access TEXT NOT NULL DEFAULT 'shared'
+      CHECK(draft_access IN ('shared','legacy_review','history'));
+    UPDATE finance_versions SET draft_access='legacy_review' WHERE status='draft'
+      AND project_id IN (SELECT project_id FROM finance_versions WHERE status='draft' GROUP BY project_id HAVING count(*)>1);
+    CREATE UNIQUE INDEX finance_one_shared_draft ON finance_versions(project_id)
+      WHERE status='draft' AND draft_access='shared';
+    CREATE TRIGGER finance_draft_access_insert BEFORE INSERT ON finance_versions
+      WHEN NEW.draft_access<>'shared' OR (NEW.status='draft' AND EXISTS (
+        SELECT 1 FROM finance_versions WHERE project_id=NEW.project_id AND draft_access='legacy_review'
+      )) BEGIN SELECT RAISE(ABORT,'Resolve legacy finance drafts first'); END;
+    CREATE TRIGGER finance_draft_access_update BEFORE UPDATE OF draft_access ON finance_versions
+      WHEN OLD.draft_access<>NEW.draft_access AND OLD.draft_access<>'legacy_review'
+      BEGIN SELECT RAISE(ABORT,'Finance draft access is immutable'); END;
+    CREATE TRIGGER finance_draft_access_promote BEFORE UPDATE OF draft_access ON finance_versions
+      WHEN OLD.draft_access='legacy_review' AND NEW.draft_access='shared' AND EXISTS (
+        SELECT 1 FROM finance_versions WHERE project_id=NEW.project_id AND id<>NEW.id AND draft_access='legacy_review'
+      ) BEGIN SELECT RAISE(ABORT,'Resolve all legacy finance candidates together'); END;
+    CREATE TRIGGER finance_readonly_draft_update BEFORE UPDATE ON finance_versions
+      WHEN OLD.status='draft' AND OLD.draft_access<>'shared' AND (
+        OLD.status IS NOT NEW.status OR OLD.revision IS NOT NEW.revision OR OLD.name IS NOT NEW.name
+        OR OLD.currency IS NOT NEW.currency OR OLD.currency_scale IS NOT NEW.currency_scale OR OLD.basis IS NOT NEW.basis
+        OR OLD.as_of IS NOT NEW.as_of OR OLD.dictionary_version IS NOT NEW.dictionary_version
+        OR OLD.calculation_version IS NOT NEW.calculation_version OR OLD.policy_json IS NOT NEW.policy_json
+        OR OLD.created_uid IS NOT NEW.created_uid OR OLD.updated_uid IS NOT NEW.updated_uid
+        OR OLD.created_at IS NOT NEW.created_at OR OLD.updated_at IS NOT NEW.updated_at)
+      BEGIN SELECT RAISE(ABORT,'Read-only finance draft'); END;
+    CREATE TRIGGER finance_readonly_draft_delete BEFORE DELETE ON finance_versions
+      WHEN OLD.status='draft' AND OLD.draft_access<>'shared'
+      BEGIN SELECT RAISE(ABORT,'Read-only finance draft'); END;
+  `);
+  for(const table of ['finance_products','finance_markets','finance_lines','finance_periods','finance_sources','finance_inputs','finance_events']){
+    for(const action of ['INSERT','UPDATE','DELETE']){
+      const row=action==='INSERT'?'NEW':'OLD';
+      db.exec(`CREATE TRIGGER ${table}_${action.toLowerCase()}_readonly BEFORE ${action} ON ${table}
+        WHEN EXISTS (SELECT 1 FROM finance_versions WHERE id=${row}.version_id AND project_id=${row}.project_id
+          AND status='draft' AND draft_access<>'shared')
+        BEGIN SELECT RAISE(ABORT,'Read-only finance draft content'); END;`);
+    }
+  }
+}

@@ -68,16 +68,18 @@ export function budgetSummary(data:Workspace,product:string,period:string){
 }
 
 export function budgetVersions(versions:FinanceVersionSummary[],selected:string,current:string|null,baseline:string|null,versionLink:(id:string)=>string,
-  compare:string,actions:string){
+  actions:string){
   return panel('Versions & comparison',table(['Version','Role','Status','Revision','Currency'],versions.map(version=>{
     const role=version.id===baseline?'Approved baseline':version.id===current?'Current forecast':
       version.model==='cash_series'?'Cash-flow reconciliation':
         version.model==='manufacturing'||version.basis==='cqa_full'?'Operating and development forecast':'Forecast version';
     return '<tr data-budget-version="'+html(version.id)+'"'+(version.id===selected?' aria-current="true"':'')+'><th scope="row">'+
       financeUrl(versionLink(version.id),version.name)+(version.id===selected?'<small class="fin-state">Selected</small>':'')+'</th>'+
-      td(role)+td(version.status==='frozen'?'Frozen · read-only':'Draft')+td(String(version.revision))+td(version.currency)+'</tr>';
+      td(role)+td(version.status==='frozen'?'Approved Case · Read-only':version.draftAccess==='shared'?'Shared draft':
+        version.draftAccess==='legacy_review'?'Legacy draft · Read-only':'Historical draft · Read-only')+
+      td(String(version.revision))+td(version.currency)+'</tr>';
   }).join(''))+(baseline?'':'<p class="fin-muted">An approved baseline has yet to be designated.</p>')+
-    controls([financeUrl(compare,'Compare selected versions','fin-budget-compare')])+actions);
+    actions);
 }
 
 export function budgetPage(data:Workspace,view:BudgetView,source:string,link:Link,home:string,periods:Option[],products:Option[],product:string,rights:Rights,

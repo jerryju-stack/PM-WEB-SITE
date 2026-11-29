@@ -29,9 +29,12 @@ export type FinanceSnapshot={
   products:Dimension[];markets:Dimension[];lines:Dimension[];periods:Dimension[];sources:FinanceSource[];
   inputs:FinanceInput[];events:FinanceEvent[]
 };
+export const sharedDemandMetric='commercial.vehicle_demand';
 export type FinanceProjectState={approvedBaselineId:string|null;currentVersionId:string|null;stateRevision:number};
+export type FinanceDraftAccess='shared'|'legacy_review'|'history';
 export type FinanceVersionSummary={
   id:string;projectId:string;parentId:string|null;name:string;status:'draft'|'frozen';revision:number;
+  draftAccess:FinanceDraftAccess|null;
   currency:string;currencyScale:number;basis:FinanceSnapshot['basis'];asOf:string;dictionaryVersion:string;calculationVersion:string;
   model?:string;
   createdUid:string;updatedUid:string;approvedUid:string|null;createdAt:string;updatedAt:string;approvedAt:string|null
@@ -123,6 +126,24 @@ export function financeSnapshot(value:unknown,limit=2000):FinanceSnapshot {
       if(row.relatedKey&&(!byEvent.has(row.relatedKey)||row.relatedKey===row.key))fail('invalid related event');
       if(row.kind==='payment'&&row.relatedKey&&byEvent.get(row.relatedKey)!.kind!=='incurred')fail('payment must link to an incurred event');
     }
+  }
+  const demandByKey=new Map(result.inputs.filter(row=>row.metricKey===sharedDemandMetric).map(row=>[row.key,row]));
+  const demandScopes=new Set<string>(),conflictingVolumes=new Set<string>();
+  const volumeScope=(row:FinanceInput)=>JSON.stringify([row.productKey,row.marketKey,row.periodKey]);
+  for(const row of result.inputs)if(['p08.vehicles','p08.planned_volume'].includes(row.metricKey))conflictingVolumes.add(volumeScope(row));
+  for(const row of demandByKey.values()){
+    const vehicle=str(row.conversion.vehicle,120).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    const identity=JSON.stringify([row.marketKey,row.periodKey,vehicle]);
+    if(!row.key.startsWith('demand-')||row.module!=='commercial'||row.productKey!==null||row.lineKey!==null||!row.marketKey||
+      row.periodKey===result.policy.cashFlowOriginPeriod||row.unit!=='vehicles'||row.currency!==null||
+      row.valueKind!=='quantity'||row.value.scale!==0||row.value.coefficient.startsWith('-')||demandScopes.has(identity))
+      fail('invalid or duplicate shared vehicle demand');
+    demandScopes.add(identity);
+  }
+  for(const row of result.inputs)if(row.conversion.sharedDemandKey!==undefined){
+    const demand=demandByKey.get(financeKey(row.conversion.sharedDemandKey));
+    if(!demand||row.module!=='commercial'||row.metricKey!=='p08.configuration'||!row.productKey||row.marketKey!==demand.marketKey||
+      row.periodKey!==demand.periodKey||conflictingVolumes.has(volumeScope(row)))fail('invalid shared vehicle demand reference');
   }
   for(const event of result.events) {
     const seen=new Set<string>();let current:FinanceEvent|undefined=event;

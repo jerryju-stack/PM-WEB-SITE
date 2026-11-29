@@ -17,7 +17,9 @@ import { resourceWriter } from './lib/resources.ts';
 import { timingDrafts } from './lib/timing-drafts.ts';
 import { timingVersions } from './lib/timing-versions.ts';
 import {catalog} from './lib/catalog.ts';
-import {financeService} from './lib/finance.ts';
+import {FinanceApprovalConflict,financeService} from './lib/finance.ts';
+import {financeTimingHeader,recordFinanceTime,timeFinance} from './lib/finance-performance.ts';
+import type {FinanceTimings} from './lib/finance-performance.ts';
 import {decodeCursor,encodeCursor,pageSize} from './lib/pagination.ts';
 import {timingFileService} from './lib/timing-file-service.ts';
 import {FilePool,filePoolConfig} from './lib/file-pool.ts';
@@ -58,22 +60,27 @@ const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','
 
 const server=http.createServer(async(req,res)=>{
   const trace=requestId();res.setHeader('X-Request-Id',trace);
+  let financeTimings:FinanceTimings|undefined;
+  const publishTiming=()=>{if(financeTimings?.size)res.setHeader('Server-Timing',financeTimingHeader(financeTimings));};
   const json=(status:number,value:any)=>{
-    const body=JSON.stringify(value);
+    const body=timeFinance(financeTimings,'json_encode',()=>JSON.stringify(value));
     res.statusCode=status;
     res.setHeader('Content-Type','application/json; charset=utf-8');
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
     const path=(req.url??'').split('?',1)[0];
-    if(!/(?:^|\/)finance(?:\/|$)|^\/finance-dictionary\.json$/.test(path)||Buffer.byteLength(body)<1024){res.end(body);return;}
+    if(!/(?:^|\/)finance(?:\/|$)|^\/finance-dictionary\.json$/.test(path)||Buffer.byteLength(body)<1024){publishTiming();res.end(body);return;}
     res.setHeader('Vary','Accept-Encoding');
     const acceptsGzip=req.headers['accept-encoding']?.split(',').some(entry=>{
       const [encoding,quality]=entry.trim().toLowerCase().split(/\s*;\s*q=/);
       return encoding==='gzip'&&(quality===undefined||Number(quality)>0);
     });
-    if(!acceptsGzip){res.end(body);return;}
+    if(!acceptsGzip){publishTiming();res.end(body);return;}
+    const compressStart=financeTimings?performance.now():0;
     gzip(body,{level:1},(error,compressed)=>{
       if(res.destroyed)return;
+      if(financeTimings)recordFinanceTime(financeTimings,'gzip',performance.now()-compressStart);
+      publishTiming();
       if(error){res.end(body);return;}
       res.setHeader('Content-Encoding','gzip');res.end(compressed);
     });
@@ -152,9 +159,38 @@ const server=http.createServer(async(req,res)=>{
       if(url.pathname==='/api/finance/projects'&&method==='GET')return json(200,finance.projects(user));
       if(parts[1]==='projects'&&parts[2]&&parts[3]==='finance') {
         const p=parts[2],v=parts[5];
+        const financeActor=req.headers['x-finance-actor'];
+        if(financeActor!==undefined&&financeActor!==user?.uid)return json(401,{error:'登录账号已变化，请刷新页面',identityChanged:true,requestId:trace});
         if(parts.length===4&&method==='GET')return json(200,finance.project(user,p));
-        if(parts.length===5&&parts[4]==='workspace'&&method==='GET')return json(200,finance.workspace(user,p,url.searchParams));
+        if(parts.length===5&&parts[4]==='workspace'&&method==='GET'){
+          const timings=['operations','bom'].includes(url.searchParams.get('module')??'')?new Map<string,number>():undefined;
+          const query=url.searchParams;
+          if(financeActor&&query.get('module')==='bom'&&query.get('shape')==='screen'&&!query.has('traceKey')&&!query.has('saveRequestKey')){
+            const {data,etag}=timeFinance(timings,'workspace',()=>finance.conditionalBomWorkspace(user,p,query,req.headers['if-none-match'],timings));
+            financeTimings=timings;
+            res.setHeader('ETag',etag);
+            if(data===null){
+              res.statusCode=304;res.setHeader('Cache-Control','no-store');publishTiming();res.end();return;
+            }
+            return json(200,data);
+          }
+          const result=timeFinance(timings,'workspace',()=>finance.workspace(user,p,url.searchParams,timings));
+          financeTimings=timings;
+          return json(200,result);
+        }
         if(parts.length===5&&parts[4]==='calculations'&&method==='GET')return json(200,finance.projectCalculations(user,p));
+        if(parts[4]==='shared-draft'){
+          if(parts.length===5&&method==='GET'){
+            const {sharedDraft,stateRevision}=finance.project(user,p);
+            return json(200,{...sharedDraft,stateRevision});
+          }
+          if(parts.length===5&&method==='POST'){
+            const result=finance.openSharedDraft(user,p,body,context);
+            return json(result.created?201:200,result);
+          }
+          if(parts.length===6&&parts[5]==='resolve'&&method==='POST')return json(200,finance.resolveSharedDraft(user,p,body,context));
+          if(parts.length===6&&parts[5]==='replace'&&method==='POST')return json(201,finance.replaceSharedDraft(user,p,body,context));
+        }
         if(parts[4]==='versions') {
           if(parts.length===5&&method==='POST')return json(201,finance.create(user,p,body,context));
           if(v&&parts.length===6) {
@@ -163,12 +199,25 @@ const server=http.createServer(async(req,res)=>{
           }
           if(v&&parts.length===7) {
             if(parts[6]==='changes'&&method==='GET')return json(200,finance.changes(user,p,v));
+            if(parts[6]==='approval-review'&&method==='GET')return json(200,finance.approvalReview(user,p,v,url.searchParams));
             if(parts[6]==='calculation'&&method==='GET')return json(200,finance.calculation(user,p,v));
             if(parts[6]==='sources'&&method==='GET')return json(200,finance.outputSources(user,p,v,url.searchParams));
             if(parts[6]==='compare'&&method==='POST')return json(200,finance.compare(user,p,v,body));
-            if(parts[6]==='preview'&&method==='POST')return json(200,url.searchParams.get('view')==='panel'?finance.panelPreview(user,p,v,body):finance.preview(user,p,v,body));
+            if(parts[6]==='preview'&&method==='POST'){
+              if(url.searchParams.get('view')!=='panel')return json(200,finance.preview(user,p,v,body));
+              const timings=new Map<string,number>();
+              const result=timeFinance(timings,'preview',()=>finance.panelPreview(user,p,v,body,timings));
+              financeTimings=timings;
+              return json(200,result);
+            }
             if(parts[6]==='fx-preview'&&method==='POST')return json(200,finance.previewFx(user,p,v,body));
-            if(parts[6]==='freeze'&&method==='POST')return json(200,finance.freeze(user,p,v,body,context));
+            if(parts[6]==='freeze'&&method==='POST'){
+              try{return json(200,finance.freeze(user,p,v,body,context));}
+              catch(error){
+                if(!(error instanceof FinanceApprovalConflict))throw error;
+                return json(409,{...errorResponse(error,trace).body,review:error.review});
+              }
+            }
             if(parts[6]==='activate'&&method==='POST')return json(200,finance.activate(user,p,v,body,context));
           }
         }
@@ -313,12 +362,17 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'text/css; charset=utf-8','Cache-Control':'no-store'});
       return res.end(await readFile(join(root,'src/finance-prototype.css')));
     }
-    const scripts:Record<string,string>={'/app.js':'src/app.ts','/theme-bootstrap.js':'src/theme-bootstrap.js','/theme-control.js':'src/theme-control.ts','/timing.js':'src/timing.ts','/timing-layout.js':'src/timing-layout.ts','/timing-history.js':'src/timing-history.ts','/timing-io.js':'src/timing-io.ts','/task-index.ts':'lib/task-index.ts','/task-index.js':'lib/task-index.ts','/schedule.js':'lib/schedule.ts','/drafts.js':'src/drafts.ts','/access-ui.js':'src/access-ui.ts','/finance.js':'src/finance.ts','/finance-view.js':'src/finance-view.ts','/finance-impact.js':'src/finance-impact.ts','/finance-operations.js':'src/finance-operations.ts','/finance-development.js':'src/finance-development.ts','/finance-capital.js':'src/finance-capital.ts','/finance-preview-state.js':'src/finance-preview-state.ts'};
+    const scripts:Record<string,string>={'/app.js':'src/app.ts','/theme-bootstrap.js':'src/theme-bootstrap.js','/theme-control.js':'src/theme-control.ts','/timing.js':'src/timing.ts','/timing-layout.js':'src/timing-layout.ts','/timing-history.js':'src/timing-history.ts','/timing-io.js':'src/timing-io.ts','/task-index.ts':'lib/task-index.ts','/task-index.js':'lib/task-index.ts','/schedule.js':'lib/schedule.ts','/drafts.js':'src/drafts.ts','/access-ui.js':'src/access-ui.ts','/finance.js':'src/finance.ts','/finance-view.js':'src/finance-view.ts','/finance-impact.js':'src/finance-impact.ts','/finance-operations.js':'src/finance-operations.ts','/finance-development.js':'src/finance-development.ts','/finance-development-commitments.js':'src/finance-development-commitments.ts','/finance-capital.js':'src/finance-capital.ts','/finance-preview-state.js':'src/finance-preview-state.ts'};
     scripts['/finance-budget.js']='src/finance-budget.ts';
     scripts['/finance-returns.js']='src/finance-returns.ts';
     scripts['/finance-compare.js']='src/finance-compare.ts';
     scripts['/finance-fx.js']='src/finance-fx.ts';
     scripts['/finance-business-view.js']='src/finance-business-view.ts';
+    scripts['/finance-bom.js']='src/finance-bom.ts';
+    scripts['/finance-commercial-entry.js']='src/finance-commercial-entry.ts';
+    scripts['/finance-commercial-grid.js']='src/finance-commercial-grid.ts';
+    scripts['/finance-commercial-cell.js']='src/finance-commercial-cell.ts';
+    scripts['/finance-decimal.js']='lib/finance-decimal.ts';
     if(scripts[url.pathname]){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-cache'});return res.end(stripTypeScriptTypes(await readFile(join(root,scripts[url.pathname]),'utf8')));}
     if(['/styles.css','/timing.css','/finance.css'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/css; charset=utf-8','Cache-Control':'no-cache'});return res.end(await readFile(join(root,'src',url.pathname.slice(1))));}
     if(url.pathname==='/finance-dictionary.json')return json(200,JSON.parse(await readFile(join(root,'docs/validation/project-finance/P01/metric-dictionary.json'),'utf8')));
