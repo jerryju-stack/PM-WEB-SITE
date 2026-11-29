@@ -111,6 +111,7 @@ async function checkEditWorkflow(){
   await page.getByLabel('Manufacturing summary').waitFor();
   assert.deepEqual(await summaryValues(page),['0.192%','10,864.50','2.7161','453.00']);
   const first=await proposed(page,'outboard','ct','12','op-31');
+  assert.equal(await first.dialog.getByRole('combobox',{name:'Design action'}).count(),0);
   const preview=await review(page,first.dialog);
   assert.equal(preview.fields.length,2);
   assert.deepEqual([preview.operations.productBefore.weighted,preview.operations.productAfter.weighted],['2.7105','2.8799']);

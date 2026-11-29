@@ -377,16 +377,14 @@ export function operationsCellEditor(initial:Scope,intent:string,station:string,
   const read=(value:Scope)=>field==='oee'?designFor(value)?.lines.find(item=>item.line===line)?.oee:stationFor(value)?.[field];
   // Recompute from the current route after a rebase, applying only the source field opened by the editor.
   const revision='Route edit '+crypto.randomUUID().slice(0,12);
-  return {period,title,saveLabel,apply:true,markup:header(decimal('station-value',title,read(scope)??'',field==='ct')+
-    '<label>Design action<select name="design-action"><option value="adopt">Revise and use this design</option>'+
-    '<option value="register">Register design for review</option></select></label>'+evidence),
+  return {period,title,saveLabel,apply:true,markup:header(decimal('station-value',title,read(scope)??'',field==='ct')+evidence),
     submit:data=>{
       const design=designFor(scope),value=String(data.get('station-value')??'').trim()||null;
       const prior=read(scope)??null;
       if(!design||prior===value||prior!==null&&value!==null&&/^\d+(\.\d+)?$/.test(value)&&Number(prior)===Number(value))return null;
       const change=record({type:'design',revision,lines:design.lines.map(item=>field==='oee'&&item.line===line?{...item,oee:value}:item),
         stations:design.stations.map(item=>field!=='oee'&&item.station===station&&item.line===line?{...item,[field]:value}:item)},data);
-      return data.get('design-action')==='register'?change:[change,record({type:'selection',sourceKey:'new-design',mode:'design'},data)];
+      return [change,record({type:'selection',sourceKey:'new-design',mode:'design'},data)];
     },
     rebase:(next,form)=>{
       if(shownDesign(next)?.record.type!=='design'||!stationFor(next))return null;
