@@ -573,10 +573,17 @@ html:has(.fin-commercial-dialog.fin-commercial-scrollbar[open]) { scrollbar-gutt
 .os-scroll[aria-label="按产品和年份查看人工"] thead th:first-child {background:var(--ds-table-head)}
 .os-notes[open] .os-scroll {margin:8px 0 12px}
 .os-scroll .os-selected-row {background:color-mix(in srgb,var(--ds-selected) 30%,var(--ds-surface))}
-.os-scroll td:has(.os-cell) {padding:3px 4px}
+.os-scroll td:has(.os-cell,.os-cell-input) {padding:3px 4px}
 .os-cell {display:block;border:1px solid transparent;border-radius:4px;padding:5px 6px;width:100%;text-align:right;color:var(--ds-accent);font:inherit}
 .os-cell:hover,.os-cell:focus-visible {background:var(--ds-hover)}
 .os-cell.selected {background:var(--ds-selected);border-color:var(--ds-accent);font-weight:700}
+.os-cell[data-field] {text-decoration:underline dotted;text-underline-offset:4px;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent)}
+#finance-workspace .os-cell-input {box-sizing:border-box;display:block;width:100%;min-width:6ch;max-width:14ch;margin:0 0 0 auto;padding:5px 6px;text-align:right;font:inherit;border:1px solid var(--ds-accent);border-radius:4px;background:var(--ds-surface);color:var(--ds-text)}
+.os-cell-input:focus-visible {outline:2px solid var(--ds-accent);outline-offset:1px}
+.os-cell-input::-webkit-inner-spin-button,.os-cell-input::-webkit-outer-spin-button {-webkit-appearance:none;margin:0}
+.os-editbar {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0 0;font-size:.88rem}
+.os-editbar .os-actions {gap:6px}
+#finance-workspace .os-edit-hint {margin:0 0 10px;color:var(--ds-secondary);font-size:.85rem}
 .os-year {font-size:.82rem;font-weight:500;color:var(--ds-secondary);margin-left:7px}
 .os-actions {flex-wrap:wrap}
 .os-panel h3 {font-size:.99rem;margin:18px 0 9px}
