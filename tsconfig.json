@@ -28,6 +28,7 @@
       "/finance-commercial-cell.js": ["./src/finance-commercial-cell.ts"],
       "/finance-decimal.js": ["./lib/finance-decimal.ts"],
       "/finance-operations.js": ["./src/finance-operations.ts"],
+      "/finance-manufacturing.js": ["./src/finance-manufacturing.ts"],
       "/finance-development.js": ["./src/finance-development.ts"],
       "/finance-development-commitments.js": ["./src/finance-development-commitments.ts"],
       "/finance-capital.js": ["./src/finance-capital.ts"],

@@ -7,6 +7,7 @@ import type {ScreenMetric} from '../lib/finance-workspace.ts';
 import type {financeService} from '../lib/finance.ts';
 import {operationsCellEditor,operationsEditor,operationsPage} from '/finance-operations.js';
 import type {OperationsView} from '/finance-operations.js';
+import {mountManufacturingPage} from '/finance-manufacturing.js';
 import {developmentEditor,developmentPage,engineeringPage,prototypePage,validationPage} from '/finance-development.js';
 import type {PrototypeView,ValidationView} from '/finance-development.js';
 import type {EngineeringView} from '/finance-development.js';
@@ -73,6 +74,9 @@ function screenRequest(match:RegExpExecArray,params:URLSearchParams) {
     request.set('factoryHorizon','1');
   }
   if(section)request.set('module',section);
+  if(section==='operations'&&!match[3]&&params.get('opsView')!=='details'&&!params.has('traceKey')){
+    request.set('operationsHorizon','1');request.delete('product');request.delete('period');
+  }
   if(match[3])request.set('source',match[3]);
   return 'projects/'+encodeURIComponent(match[1])+'/finance/workspace?'+request;
 }
@@ -98,8 +102,8 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
   const savePosition=(focus?:string)=>updateHistory({...historyPosition(),index:position,scroll:scrollY,
     periodsOpen:root.querySelector<HTMLDetailsElement>('.fin-case-periods')?.open,
     focus:focus||document.activeElement?.id,annualScroll:root.querySelector('.fin-annual-scroll')?.scrollLeft});
-  const dirty=()=>impact?.dirty()||fxEditor?.dirty()||commercialEntry?.dirty()||commercialGrid?.dirty()||bomEditor?.dirty();
-  const saving=()=>impact?.saving()||fxEditor?.saving()||commercialEntry?.saving()||commercialGrid?.saving()||bomEditor?.saving();
+  const dirty=()=>impact?.dirty()||fxEditor?.dirty()||commercialEntry?.dirty()||commercialGrid?.dirty()||bomEditor?.dirty()||!!root.querySelector('#fin-manufacturing[data-dirty=true]');
+  const saving=()=>impact?.saving()||fxEditor?.saving()||commercialEntry?.saving()||commercialGrid?.saving()||bomEditor?.saving()||!!root.querySelector('#fin-manufacturing[data-saving=true]');
   const leave=()=>!saving()&&(!dirty()||confirm('Discard the unsaved finance change?'));
   function resetView() {cleanChart();impact?.dispose();commercialEntry?.dispose();commercialGrid?.dispose();bomEditor?.dispose();impact=undefined;commercialEntry=undefined;commercialGrid=undefined;bomEditor=undefined;fxEditor=undefined;rendered=null;displayedOutputs.clear();closeHelp();root.innerHTML='';}
   function navigate(href:string,focus?:string,retainPosition=false,leaveChecked=false) {
@@ -344,7 +348,13 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       caseChanges?.markets.find(item=>item.key===params.get('market'))?.key??''):'';
     const marketOptions=market&&!markets.some(item=>item.key===market)?[...markets,...caseChanges?.markets.filter(item=>item.key===market)??[]]:markets;
     const effectiveModule=supportedModule[section],businessSection=['commercial','bom','factory'].includes(effectiveModule);
-    const isOperations=section==='operations',requestedOpsView=params.get('opsView');
+    const isOperations=section==='operations';
+    if(isOperations&&params.has('opsSample')){
+      if(!params.has('opsView'))params.set('opsView',params.get('opsSample')==='assets'?'assets':'labor');
+      params.delete('opsSample');
+    }
+    const requestedOpsView=params.get('opsView');
+    const manufacturingHome=isOperations&&!sourceKey&&!traceView&&requestedOpsView!=='details'&&!!workspace.operationYears&&!!workspace.operationOverview;
     const opsView:OperationsView=requestedOpsView==='annual'?'annual':'stations';
     if(isOperations&&requestedOpsView==='routes')params.set('opsView','stations');
     const isFactory=section==='factory-costs';
@@ -1075,7 +1085,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       opsPageNames[previousOpsView]:
       isCommercial&&backLabel===titleFor(section)?salesPageNames[previousSalesView]??backLabel:
       isPurchasing&&(!safeOrigin&&!!sourceKey||!safeOrigin&&bomView!=='markets'||backLabel===titleFor(section))?bomPageNames[previousBomView]??backLabel:backLabel;
-    const pageTitle=isPurchasing&&sourceKey?(creating?'New purchasing input':picked?.business?.label??'Purchasing input'):
+    const pageTitle=manufacturingHome?'制造与人工':isPurchasing&&sourceKey?(creating?'New purchasing input':picked?.business?.label??'Purchasing input'):
       isCommercial&&sourceKey?(creating?'New commercial input':picked?.label??'Commercial input'):
       isFactory&&sourceKey?(creating?'New factory cost input':picked?.label??'Factory cost input'):
       isEngineering?'Engineering & Project Management':
@@ -1084,7 +1094,8 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
     const scopePeriod=isReturns&&returnView==='working-capital'?capital?.workingPeriod:isOperations?(opsOverview&&opsView==='annual'?'':workspace.operationPeriod):
       isFactory?(factoryLanding&&factoryView==='annual'?'':workspace.businessPeriod):
       isEngineering&&engineeringView==='validation-hours'?'':isPurchasing&&bomView!=='annual'?workspace.businessPeriod:period;
-    const scope=active&&bomHome?'<p class="fin-scope">'+html(active.details.name)+' · '+html(draftLabel(active.details))+
+    const scope=active&&manufacturingHome?'<p class="fin-scope">'+html(active.details.name)+' · <span data-manufacturing-scope></span></p>':
+      active&&bomHome?'<p class="fin-scope">'+html(active.details.name)+' · '+html(draftLabel(active.details))+
       (active.details.status==='frozen'?' · Read-only':'')+' · Revision '+active.details.revision+'</p>':
       active&&!isComparison?'<p class="fin-scope">'+html(product?labelProduct(product):'All products')+' · '+
       html(isValidation&&validationView==='coverage'?'Full workbook quote':isInvestment&&investmentView==='allocation'&&!sourceKey?'Lifecycle quote':
@@ -1122,7 +1133,16 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
         comparisonSource(workspace,true)+'</div></div>';
       return;
     }
-    root.innerHTML='<div class="fin-workbench">'+navigation+'<div class="fin-workbench-content">'+heading+(isComparison?context:'')+
+    if(manufacturingHome&&active){
+      const summary=document.createElement('div');summary.className='fin-metrics fin-overview-metrics fin-operations-summary';summary.setAttribute('role','group');
+      const host=document.createElement('div');host.id='fin-manufacturing';host.className='ops-forecast';
+      root.innerHTML='<div class="fin-workbench">'+navigation+'<div class="fin-workbench-content">'+heading+back+'</div></div>';
+      root.querySelector('.fin-workbench-content')!.append(summary,host);
+      mountManufacturingPage(host,summary,workspace,params,{api,version:active.details.id,revision:active.details.revision,periods,
+        mode:editing,reviewer:actor??'Project Finance',endpoint:'projects/'+encodeURIComponent(projectId)+'/finance',
+        investmentUrl:capitalLink('investment','',{view:'items',period:null,product:null}),
+        sourceUrl:(p,y)=>capitalLink('operations','',{opsView:'details',product:p,period:y})});
+    }else root.innerHTML='<div class="fin-workbench">'+navigation+'<div class="fin-workbench-content">'+heading+(isComparison?context:'')+
       back+
       (bomHome?'<div id="fin-bom-cards">'+bomOverview(bomHome)+'</div>':
         grid?'<div id="fin-grid-summary"></div>':purchasing?.summary??manufacturing?.summary??factory?.summary??engineering?.summary??prototype?.summary??validation?.summary??investment?.summary??returns?.summary??'')+

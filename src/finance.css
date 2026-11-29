@@ -384,7 +384,7 @@ html:has(.fin-commercial-dialog.fin-commercial-scrollbar[open]) { scrollbar-gutt
 .fin-op-product .fin-table-scroll > table { min-width: 600px; }
 .fin-op-line .fin-table-scroll > table { min-width: 790px; }
 #finance-workspace .fin-op-overview .fin-table-scroll :is(th,td) { overflow-wrap: normal; }
-#finance-workspace .fin-overview-metrics.fin-operations-summary { grid-template-columns: repeat(4,minmax(0,1fr)); }
+#finance-workspace .fin-overview-metrics.fin-operations-summary { grid-template-columns: repeat(var(--fin-operation-columns,4),minmax(0,1fr)); }
 .fin-operations-summary .fin-state { overflow-wrap: anywhere; }
 .fin-operations-summary [data-op-disclosure] { display: inline-block; margin-top: 6px; }
 .fin-op-overview-product { border-top: 1px solid var(--ds-border); margin-top: 16px; padding-top: 12px; }
@@ -543,3 +543,56 @@ html:has(.fin-commercial-dialog.fin-commercial-scrollbar[open]) { scrollbar-gutt
 .fin-waterfall-track span.is-negative { background:var(--ds-accent) }
 .fin-compare-total { font-weight:700 }
 .fin-compare-record+details pre { max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere }
+
+/* Manufacturing forecast workspace */
+.ops-forecast {display:grid;gap:16px;color:var(--ds-text);min-width:0}
+.os-bar,.os-panelhead,.os-actions,.os-state,.os-tabs,.os-segment {display:flex;align-items:center;gap:10px}
+.os-bar,.os-panelhead {justify-content:space-between;flex-wrap:wrap}
+.os-bar {border-bottom:1px solid var(--ds-border)}
+.os-tabs {gap:6px}
+.os-tabs button {padding:11px 16px;border:0;border-bottom:3px solid transparent;color:var(--ds-secondary);font-weight:600}
+.os-tabs button[aria-pressed=true] {border-color:var(--ds-accent);color:var(--ds-accent)}
+.os-state {font-size:.83rem;color:var(--ds-secondary)}
+.os-panel {border:1px solid var(--ds-border);background:var(--ds-surface);border-radius:9px;min-width:0;padding:18px 20px}
+.os-panelhead {gap:12px;margin-bottom:14px}
+#finance-workspace .os-panelhead h2,.os-dialog h2 {margin:0;font-size:1.15rem}
+#finance-workspace .os-panelhead p,.os-dialog .os-panelhead p {margin:4px 0 0;color:var(--ds-secondary);font-size:.87rem}
+.os-segment {gap:2px;background:var(--ds-table-head);padding:3px;border:1px solid var(--ds-border);border-radius:6px}
+.os-segment button {padding:5px 11px;font-size:.85rem;border-radius:4px}
+.os-segment button[aria-pressed=true] {background:var(--ds-surface);color:var(--ds-accent);box-shadow:0 0 0 1px var(--ds-border);font-weight:600}
+.os-scroll {width:100%;overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--ds-border);border-radius:6px}
+.os-scroll table {width:100%;border-collapse:collapse;font-size:.91rem;font-variant-numeric:tabular-nums}
+.os-scroll :is(th,td) {padding:9px 10px;white-space:nowrap;text-align:right;border:0;border-bottom:1px solid var(--ds-divider);height:auto}
+.os-scroll thead th {color:var(--ds-secondary);background:var(--ds-table-head);font-size:.82rem;font-weight:600}
+.os-scroll :is(th,td):first-child {text-align:left}
+.os-scroll tbody th {font-weight:600}
+.os-scroll tr:last-child :is(th,td) {border-bottom:0}
+.os-scroll small {display:block;color:var(--ds-muted);font-size:.75rem;font-weight:400}
+.os-scroll thead small {display:inline}
+.os-scroll[aria-label="按产品和年份查看人工"] th:first-child {position:sticky;left:0;background:var(--ds-surface);z-index:1}
+.os-scroll[aria-label="按产品和年份查看人工"] thead th:first-child {background:var(--ds-table-head)}
+.os-notes[open] .os-scroll {margin:8px 0 12px}
+.os-scroll .os-selected-row {background:color-mix(in srgb,var(--ds-selected) 30%,var(--ds-surface))}
+.os-scroll td:has(.os-cell) {padding:3px 4px}
+.os-cell {display:block;border:1px solid transparent;border-radius:4px;padding:5px 6px;width:100%;text-align:right;color:var(--ds-accent);font:inherit}
+.os-cell:hover,.os-cell:focus-visible {background:var(--ds-hover)}
+.os-cell.selected {background:var(--ds-selected);border-color:var(--ds-accent);font-weight:700}
+.os-year {font-size:.82rem;font-weight:500;color:var(--ds-secondary);margin-left:7px}
+.os-actions {flex-wrap:wrap}
+.os-panel h3 {font-size:.99rem;margin:18px 0 9px}
+.os-link {padding:2px 0;color:var(--ds-accent);font-weight:600;white-space:nowrap}
+.os-notes {font-size:.85rem;color:var(--ds-secondary);margin-top:12px}
+.os-notes summary {cursor:pointer;width:fit-content}
+#finance-workspace .os-notes p {margin:8px 0 0}
+.os-dialog {width:min(620px,calc(100vw - 24px));max-height:90vh;overflow:auto;border:1px solid var(--ds-border);border-radius:10px;padding:22px;color:var(--ds-text);background:var(--ds-surface);box-shadow:var(--ds-shadow)}
+.os-dialog::backdrop {background:var(--ds-overlay)}
+.os-dialog .os-close {font-size:1.45rem;padding:2px 8px;border:1px solid var(--ds-border);border-radius:5px}
+.os-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}
+.os-fields label {display:grid;gap:5px;font-size:.85rem;color:var(--ds-secondary)}
+.os-fields :is(input,select) {width:100%;min-width:0;padding:9px;border:1px solid var(--ds-border);background:var(--ds-surface);color:var(--ds-text);border-radius:5px}
+.os-dialog .os-actions {justify-content:flex-end;margin-top:18px}
+.os-result:not(:empty) {margin:16px 0}
+@media(max-width:760px){
+  .os-panel {padding:13px 12px}.os-panelhead {align-items:flex-start}.os-panelhead .os-actions {gap:6px}
+  .os-bar {gap:4px}.os-state {margin-left:auto}.os-tabs button{padding:8px 10px}
+}

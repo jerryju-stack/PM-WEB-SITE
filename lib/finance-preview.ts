@@ -58,7 +58,15 @@ export function applyFinanceChanges(before:FinanceSnapshot,raw:unknown,effective
   if(manufacturing.length){
     if(manufacturing.length!==changeSet.length)invalid('Submit manufacturing actions separately from other modules.');
     const [first,second]=manufacturing as any[];
-    if(manufacturing.length===1){
+    if(first.collection==='operations'&&first.periodKey!==undefined){
+      if(manufacturing.length!==selected.length||!manufacturing.every((item:any,i)=>
+        item.collection==='operations'&&item.record?.type==='rate'&&item.productKey===first.productKey&&item.periodKey===selected[i]))
+        invalid('Annual labor rates must cover the selected consecutive periods for one product.');
+      for(const item of manufacturing){
+        const {periodKey,...command}=item;
+        fields.push(applyOperationsChange(candidate,command,[String(periodKey)]));
+      }
+    }else if(manufacturing.length===1){
       fields.push(first.collection==='operationsQuote'?applyOperationsQuote(candidate,first,selected):applyOperationsChange(candidate,first,selected));
     }else{
       if(manufacturing.length!==2||first.collection!=='operations'||second.collection!=='operations'||

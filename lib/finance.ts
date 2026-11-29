@@ -781,6 +781,9 @@ export function financeService(store:Store) {
       const productionPeriod=active?.source.periods.some(row=>row.key===operationPeriod&&Number(row.metadata.ordinal)>0);
       const canOperate=!!operations&&!!productionPeriod&&access.can(live,'financePreview',p)&&access.can(live,'financeOperationsEdit',p);
       const operationCapital=active&&operations?timeFinance(timings,'operation_investment',()=>manufacturingInvestmentWorkspace(active.source,active.calculation)):null;
+      const operationYears=active&&operations&&query.get('operationsHorizon')==='1'?active.source.periods
+        .filter(p=>Number(p.metadata.ordinal)>0).map(p=>({period:p.key,scopes:p.key===operationPeriod?operations:
+          operationsWorkspace(active.source,active.calculation,p.key,query.get('product'))??[]})):null;
       const quoteEvidence=active&&isDevelopmentModule(module)&&supportsDevelopment(active.source)&&hasReviewedTemplate(active.source)&&
         access.read(live,p,'timing')?reviewedDevelopmentEvidence(store,p):null;
       const development=active&&isDevelopmentModule(module)&&supportsDevelopment(active.source)?
@@ -882,7 +885,7 @@ export function financeService(store:Store) {
         ...(!canAdd&&commercial&&active?{commercialBrowse:{
           ...commercialEntryWorkspace(active.source,businessRows),canEditYears:false
         }}:{}),
-        operations,operationPeriod,operationAssets,operationCapital,operationOverview,canOperate,canCalibrate:canOperate&&access.can(live,'financeApprove',p),development,developmentRights,capital,capitalRights,returnControls,returnChecks,
+        operations,operationYears,operationPeriod,operationAssets,operationCapital,operationOverview,canOperate,canCalibrate:canOperate&&access.can(live,'financeApprove',p),development,developmentRights,capital,capitalRights,returnControls,returnChecks,
         budget,budgetRights,budgetActors,comparisonReport,moduleComparison,fxComparison,sourceTrace,
         sourceTraceVersion:sourceTrace?traceVersion?.view.details??null:null,sourceRevisionChanged,displayCurrency,currencyOptions,
         fxCurrencyOptions:{...financeCurrencyScales,...active?.source.policy.currencyScales},

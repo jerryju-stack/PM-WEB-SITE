@@ -21,6 +21,8 @@ export type AssetRecord={
   supplier?:string;partNumber?:string;quantity?:number;
   stationItem?:{station:string;kind:'fixture'|'station'};
   actualInvestment?:true;
+  paymentPending?:true;
+  unitPrice?:string;
 };
 export type CapitalEstimate={
   kind:'estimate';estimateId:string;title:string;category:AssetRecord['category'];productKey:string;period:string;
@@ -115,8 +117,11 @@ function parseAsset(s:FinanceSnapshot,raw:Record<string,unknown>,currency:string
     if(capitalOrdinal(s,payPeriod)<capitalOrdinal(s,orderPeriod))fail('A payment cannot precede the order period.');
     return {id:financeKey(value.id),period:payPeriod,share:decimal(value.share,'payment share',1),reference:label(value.reference,'payment evidence')};
   });
+  const pending=raw.paymentPending===true;
+  if(raw.paymentPending!==undefined&&(!pending||mode!=='new'||!lineId||!['line','in_house_tooling'].includes(category)||payments.length))
+    fail('Only a new manufacturing forecast with no scheduled payments can be pending.');
   if(new Set(payments.map(item=>item.id.toLowerCase())).size!==payments.length||payments.some(item=>q(item.share).n<=0n)||
-    (mode==='new'?sum(payments.map(item=>q(item.share))).cmp(ONE)!==0:payments.length!==0))
+    (mode==='new'&&!pending?sum(payments.map(item=>q(item.share))).cmp(ONE)!==0:payments.length!==0))
     fail('New asset payment shares must total 1. Existing shared assets have no new payments.');
   const result:AssetRecord={kind:'asset',assetId,title:label(raw.title,'asset title'),category,mode,gross,residual,life,orderPeriod,servicePeriod,allocations,payments,lineId,
     meReference:label(raw.meReference,'ME reference'),purchaseReference:label(raw.purchaseReference,'procurement reference'),basis:label(raw.basis,'allocation basis')};
@@ -129,8 +134,15 @@ function parseAsset(s:FinanceSnapshot,raw:Record<string,unknown>,currency:string
   if(raw.partNumber)result.partNumber=label(raw.partNumber,'part number',100);
   if(raw.quantity!=null&&raw.quantity!==''){
     const quantity=Number(decimal(raw.quantity,'asset quantity',999999999,0));
-    if(quantity<1)fail('Enter a positive asset quantity.');
+    if(quantity<1&&raw.unitPrice===undefined)fail('Enter a positive asset quantity.');
     result.quantity=quantity;
+  }
+  if(pending)result.paymentPending=true;
+  if(raw.unitPrice!==undefined){
+    if(mode!=='new'||!lineId||!['line','in_house_tooling'].includes(category)||result.quantity===undefined||gross===null)
+      fail('Manufacturing forecast pricing requires a line, quantity and amount.');
+    result.unitPrice=money(raw.unitPrice,'unit price');
+    if(q(result.unitPrice).mul(q(result.quantity!)).cmp(q(gross!))!==0)fail('Gross cost must equal unit price times quantity.');
   }
   if(raw.stationItem!=null){
     const item=obj(raw.stationItem,['station','kind']),station=financeKey(item.station);
@@ -220,7 +232,7 @@ export function applyCapitalChange(s:FinanceSnapshot,value:unknown,selected:stri
   let record:CapitalRecord,key:string,scope:string,productKey:string|null=null;
   if(kind==='asset'){
     record=parseAsset(s,obj(raw,['kind','assetId','title','category','mode','purchaseReference','meReference','lineId','basis','allocations',
-      'orderPeriod','servicePeriod','life','residual','gross','payments','estimate','supplier','partNumber','quantity','stationItem','actualInvestment']),currency);
+      'orderPeriod','servicePeriod','life','residual','gross','payments','estimate','supplier','partNumber','quantity','stationItem','actualInvestment','paymentPending','unitPrice']),currency);
     key=identity(kind,record.assetId);scope=record.orderPeriod;
   }else if(kind==='estimate'){
     record=parseEstimate(s,obj(raw,['kind','estimateId','title','category','productKey','period','gross','life','reference','cashInputKey','quoteKeys']),currency);

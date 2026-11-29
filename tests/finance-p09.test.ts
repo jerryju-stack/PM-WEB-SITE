@@ -22,6 +22,33 @@ const design=(revision:string,repeats='1')=>({type:'design',revision,lines:[line
 const select=(sourceKey:string,mode='design')=>({type:'selection',sourceKey,mode});
 const rate={type:'rate',rate:'60'};
 
+test('Manufacturing previews annual rates as one consecutive schedule for a single product',()=>{
+  const original=p11Scenario(),range={from:'year-1',to:'year-2'};
+  const annual=(periodKey:string,value:string)=>({...command({type:'rate',rate:value}),periodKey});
+  const first=annual('year-1','48'),next=annual('year-2','49.44');
+  const changed=applyFinanceChanges(original,[first,next],range);
+  assert.equal(changed.fields.length,2);
+  const rates=changed.candidate.inputs.filter(row=>row.metricKey==='p09.rate').sort((a,b)=>a.periodKey!.localeCompare(b.periodKey!));
+  assert.deepEqual(rates.map(row=>[row.productKey,row.periodKey,(row.conversion.operations as typeof rate).rate]),
+    [['product-a','year-1','48'],['product-a','year-2','49.44']]);
+  for(const bad of [[next,first],[first,first],[first],[first,{...next,productKey:'product-b'}]]){
+    assert.throws(()=>applyFinanceChanges(original,bad,range),/consecutive periods for one product/);
+  }
+  assert.equal(original.inputs.some(row=>row.metricKey==='p09.rate'),false);
+});
+
+test('A tooling forecast can retain its unit cost while payments move from pending to a year',()=>{
+  const base=p11Scenario(),tool={...t5Asset,category:'in_house_tooling',unitPrice:'5000',quantity:'2'};
+  const pending=applyFinanceChanges(base,[capitalChange({...tool,paymentPending:true,payments:[]})],capitalRange);
+  assert.equal(calculateFinance(pending.candidate).metrics.capital_payments.displayValue,'0.00');
+  const key=pending.fields[0].key;
+  assert.throws(()=>applyFinanceChanges(pending.candidate,[capitalChange({...tool,quantity:'3'},key)],capitalRange),/unit price times quantity/);
+  const scheduled=applyFinanceChanges(pending.candidate,[capitalChange(tool,key)],capitalRange).candidate;
+  assert.equal(scheduled.inputs.filter(row=>row.metricKey==='p11.asset').length,1);
+  assert.equal(calculateFinance(scheduled).metrics.capital_payments.displayValue,'10000.00');
+  assert.equal(calculateFinance(scheduled).periodic[1].depreciation.displayValue,'5000.00');
+});
+
 test('Manufacturing registers one investment per physical item and respects bundled quotes in both directions',()=>{
   const route=applyFinanceChanges(p11Scenario(),[command(design('ME'))],effectivePeriod).candidate;
   const item={...t5Asset,lineId:line.line,actualInvestment:true,stationItem:{kind:'fixture',station:station.station}};
