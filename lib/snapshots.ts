@@ -6,6 +6,7 @@ import { digest, fileId } from './attachments.ts';
 import { dataLock } from './data-lock.ts';
 import { capabilities } from './policy.ts';
 import {migrations as supportedMigrations} from './migrations.ts';
+import {assemblyTables} from './finance-bom-storage.ts';
 import {financeTables} from './finance-schema.ts';
 import {verifyFinanceEvidence} from './finance-integrity.ts';
 const dbName='project-station.sqlite';
@@ -99,6 +100,7 @@ export function inspectData(directory:string) {
     if(latest>=11)verifyFinanceEvidence(db);
     const state:Record<string,{count:number;sha256:string}>={};
     for(const table of [...tables,...(latest>=11?financeTables:[])].filter(table=>!((latest<2&&['audit_events','file_jobs'].includes(table))||(latest<3&&table==='identities')||(latest<4&&['permission_groups','project_members','project_access'].includes(table))||(latest<5&&table==='timing_versions')||(latest<6&&table==='timing_imports')||(latest<7&&['timing_drafts','timing_edit_leases','timing_archives','timing_adoptions'].includes(table))||(latest<8&&table==='timing_version_deletions')||(latest<9&&table==='timing_history_index')||(latest<10&&['projects_cards','articles_cards'].includes(table))))) {
+      if(latest<15&&assemblyTables.includes(table))continue;
       if(latest>=14||!table.startsWith('finance_bom_'))state[table]=tableEvidence(db,table);
     }
     for(const table of ['projects','articles'])for(const row of db.prepare('SELECT * FROM '+table).all() as any[]) {

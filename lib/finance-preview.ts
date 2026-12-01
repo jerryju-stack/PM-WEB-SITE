@@ -1,3 +1,4 @@
+import {changeAssembly} from './finance-assembly-commands.ts';
 import {financeSnapshot,fixedDecimal,financeKey} from './finance-contracts.ts';
 import type {FinanceInput,FinanceSnapshot,FixedDecimal} from './finance-contracts.ts';
 import type {CalculationReport} from './finance-calculation-types.ts';
@@ -114,6 +115,9 @@ export function applyFinanceChanges(before:FinanceSnapshot,raw:unknown,effective
       migrateMaterialBom(candidate,change.review);
       fields.push({collection:'bomMigrate',metricKey:'p08.part_quantity',key:'bom-migration',period:selected[0],before:null,after:null});
       continue;
+    }
+    if(change.collection==='bomAssembly'){
+      fields.push(changeAssembly(candidate,change,selected));business=undefined;addTooling=undefined;continue;
     }
     if(change.collection==='bomQuote'||change.collection==='bomSelect'){
       if(seen.has(change.key))invalid('Duplicate shared quote change.');

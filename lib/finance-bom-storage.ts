@@ -2,9 +2,10 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {MaterialBom} from './finance-bom-model.ts';
 
 const collections=['materials','quotes','selections','usages'] as const;
+export const assemblyCollections=['revisions','positions','bindings'] as const;
+export const assemblyTables=assemblyCollections.map(c=>'finance_bom_'+c);
 export const materialTables=collections.map(c=>'finance_bom_'+c);
-export function createMaterialSchema(db:DatabaseSync){
-  db.exec('ALTER TABLE finance_versions ADD COLUMN bom_fingerprint TEXT');
+function bomTables(db:DatabaseSync){
   const scope='project_id,version_id';
   const fk=(fields:string,table:string,targets='stable_key')=>
     'FOREIGN KEY('+scope+','+fields+') REFERENCES finance_'+table+'('+scope+','+targets+')';
@@ -22,6 +23,11 @@ export function createMaterialSchema(db:DatabaseSync){
     db.exec('CREATE TRIGGER bom_'+name+'_scope BEFORE UPDATE OF project_id,version_id ON finance_bom_'+name+' BEGIN SELECT RAISE(ABORT,\'Immutable Case scope\'); END');
     db.exec('CREATE TRIGGER bom_'+name+'_record BEFORE UPDATE OF record,stable_key ON finance_bom_'+name+' BEGIN SELECT RAISE(ABORT,\'Replace Case records transactionally\'); END');
   }
+  return {table,col,fk,scope};
+}
+export function createMaterialSchema(db:DatabaseSync){
+  db.exec('ALTER TABLE finance_versions ADD COLUMN bom_fingerprint TEXT');
+  const {table,col,fk,scope}=bomTables(db);
   table('materials',[col('catalog'),col('part'),col('unit')],['CHECK(catalog IS NOT NULL AND unit IS NOT NULL)','UNIQUE('+scope+',catalog,part)']);
   const common=[col('material'),col('condition'),col('period')],quoteScope='stable_key,material,condition,period';
   table('quotes',[...common,col('source'),col('series'),col('revision'),col('base_qty','baseQuantity'),col('valid_from','from'),col('valid_to','to')],[
@@ -56,17 +62,40 @@ export function createMaterialSchema(db:DatabaseSync){
       SELECT 1 FROM finance_bom_usages WHERE (project_id,version_id,stable_key)=(OLD.project_id,OLD.version_id,OLD.stable_key)
     ) BEGIN SELECT RAISE(ABORT,'Replace material usage transactionally'); END;`);
 }
-export function readMaterialBom(db:DatabaseSync,p:string,id:string,fingerprint:string):MaterialBom{
-  const records=collections.map(c=>[c,db.prepare('SELECT record FROM finance_bom_'+c+' WHERE project_id=? AND version_id=? ORDER BY stable_key').all(p,id).map(r=>JSON.parse(String(r.record)))]);
-  return {fingerprint,...Object.fromEntries(records)} as MaterialBom;
+export function createAssemblySchema(db:DatabaseSync){
+  const {table,col,fk,scope}=bomTables(db);
+  db.exec('ALTER TABLE finance_versions ADD COLUMN bom_assembly_version INTEGER CHECK(bom_assembly_version = 1)');
+  table('revisions',[col('definition'),col('revision'),col('material'),col('base'),col('unit'),col('source')],[
+    'CHECK(definition IS NOT NULL AND material IS NOT NULL AND source IS NOT NULL AND unit IS NOT NULL AND base IS NOT NULL AND CAST(base AS REAL)>0 AND CAST(revision AS INTEGER)>0)',
+    'UNIQUE('+scope+',definition,revision)','UNIQUE('+scope+',stable_key,material)',fk('material','bom_materials'),fk('source','sources')]);
+  const choice=[col('child'),col('mode'),col('condition')];
+  table('positions',[col('owner'),col('slot'),col('material'),col('source'),...choice],[
+    "CHECK(owner IS NOT NULL AND slot IS NOT NULL AND material IS NOT NULL AND source IS NOT NULL AND mode IS NOT NULL AND mode IN ('make','buy'))",
+    'UNIQUE('+scope+',owner,slot)',fk('owner','bom_revisions'),fk('child,material','bom_revisions','stable_key,material'),fk('material','bom_materials'),fk('source','sources')]);
+  table('bindings',[col('usage'),col('market'),...choice],[
+    "CHECK(usage IS NOT NULL AND mode IS NOT NULL AND mode IN ('make','buy'))",fk('usage','bom_usages'),fk('market','markets'),fk('child','bom_revisions')]);
+  db.exec(`CREATE UNIQUE INDEX finance_binding_scope ON finance_bom_bindings(project_id,version_id,usage,coalesce(market,''));
+    CREATE INDEX finance_position_material ON finance_bom_positions(project_id,version_id,material);
+    CREATE INDEX finance_position_child ON finance_bom_positions(project_id,version_id,child);
+    CREATE INDEX finance_binding_child ON finance_bom_bindings(project_id,version_id,child);
+    CREATE TRIGGER finance_binding_material BEFORE INSERT ON finance_bom_bindings WHEN NEW.child IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM finance_bom_usages u JOIN finance_bom_revisions r USING(project_id,version_id,material)
+        WHERE (u.project_id,u.version_id,u.stable_key,r.stable_key)=(NEW.project_id,NEW.version_id,NEW.usage,NEW.child))
+      BEGIN SELECT RAISE(ABORT,'Invalid bound assembly material'); END;`);
+}
+export function readMaterialBom(db:DatabaseSync,p:string,id:string,fingerprint:string,assemblyVersion?:number):MaterialBom{
+  const records=(names:readonly string[])=>names.map(c=>[c,db.prepare('SELECT record FROM finance_bom_'+c+' WHERE project_id=? AND version_id=? ORDER BY stable_key').all(p,id).map(r=>JSON.parse(String(r.record)))]);
+  return {fingerprint,...Object.fromEntries(records(collections)),...(assemblyVersion?{assembly:{version:1,...Object.fromEntries(records(assemblyCollections))}}:{})} as MaterialBom;
 }
 export function clearMaterialBom(db:DatabaseSync,p:string,id:string){
-  for(const table of [...materialTables].reverse())db.prepare('DELETE FROM '+table+' WHERE project_id=? AND version_id=?').run(p,id);
+  for(const table of [...materialTables,...assemblyTables].reverse())db.prepare('DELETE FROM '+table+' WHERE project_id=? AND version_id=?').run(p,id);
 }
 export function writeMaterialBom(db:DatabaseSync,p:string,id:string,bom:MaterialBom){
   db.prepare('UPDATE finance_versions SET bom_fingerprint=? WHERE project_id=? AND id=?').run(bom.fingerprint,p,id);
-  for(const c of collections){
+  db.prepare('UPDATE finance_versions SET bom_assembly_version=? WHERE project_id=? AND id=?').run(bom.assembly?.version??null,p,id);
+  for(const c of [...collections,...assemblyCollections]){
     const insert=db.prepare('INSERT INTO finance_bom_'+c+'(project_id,version_id,stable_key,record) VALUES(?,?,?,?)');
-    for(const row of bom[c])insert.run(p,id,row.key,JSON.stringify(row));
+    const rows=c==='revisions'||c==='positions'||c==='bindings'?bom.assembly?.[c]??[]:bom[c];
+    for(const row of rows)insert.run(p,id,row.key,JSON.stringify(row));
   }
 }

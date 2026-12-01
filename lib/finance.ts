@@ -56,7 +56,7 @@ export function readFinanceSnapshot(db:DatabaseSync,projectId:string,id:string):
     const v=db.prepare('SELECT * FROM finance_versions WHERE project_id=? AND id=?').get(projectId,id) as any; if(!v)noAccess(); const rows=(table:string):any[]=>db.prepare('SELECT * FROM finance_'+table+' WHERE project_id=? AND version_id=? ORDER BY stable_key').all(projectId,id);
     const scope=(r:any)=>({key:r.stable_key,module:r.module,productKey:r.product_key,marketKey:r.market_key,lineKey:r.line_key,periodKey:r.period_key,sourceKey:r.source_key});
     return financeSnapshot({
-      ...(v.bom_fingerprint?{materialBom:readMaterialBom(db,projectId,id,v.bom_fingerprint)}:{}),
+      ...(v.bom_fingerprint?{materialBom:readMaterialBom(db,projectId,id,v.bom_fingerprint,v.bom_assembly_version)}:{}),
       name:v.name,currency:v.currency,currencyScale:Number(v.currency_scale),basis:v.basis,asOf:v.as_of,dictionaryVersion:v.dictionary_version,
       calculationVersion:v.calculation_version,policy:parse(v.policy_json),
       ...Object.fromEntries(dimensions.map(k=>[k,rows(k).map(r=>({key:r.stable_key,label:r.label,metadata:parse(r.metadata_json)}))])),
@@ -247,7 +247,7 @@ export function financeService(store:Store) {
     if(financeDigest(protectedRows(before))!==financeDigest(protectedRows(after)))invalid('Use revision-bound business source changes to write these records.');
   }
   function authorizeMaterialCommand(live:any,p:string,raw:unknown) {
-    if(Array.isArray(raw)&&raw.some(c=>['bomMigrate','bomQuote','bomSelect','bomUsage','bomSupply'].includes(c?.collection))){
+    if(Array.isArray(raw)&&raw.some(c=>['bomMigrate','bomQuote','bomSelect','bomAssembly','bomUsage','bomSupply'].includes(c?.collection))){
       authorize(live,p,'financePreview');authorize(live,p,'financeBomEdit');
     }
   }
@@ -538,7 +538,7 @@ export function financeService(store:Store) {
       authorizeDevelopmentCommitments(live,p,body.changeSet);
       const annual=authorizeCommercialSchedule(live,p,body.changeSet);
       const receivable=authorizeReceivableTerms(live,p,body.changeSet);
-      if(annual||receivable||v.status==='draft'||Array.isArray(body.changeSet)&&body.changeSet.some((c:any)=>['bomQuote','bomSelect','bomUsage','bomSupply','bomMigrate'].includes(c?.collection)))writableDraft(v);
+      if(annual||receivable||v.status==='draft'||Array.isArray(body.changeSet)&&body.changeSet.some((c:any)=>['bomQuote','bomSelect','bomAssembly','bomUsage','bomSupply','bomMigrate'].includes(c?.collection)))writableDraft(v);
       const manufacturing=authorizeOperationsCommand(live,p,body.changeSet);
       revision(v,body.revision);
       const {source:before,calculation:beforeCalculation}=timeFinance(timings,'preview_saved_case',()=>calculated(p,id,v.revision));

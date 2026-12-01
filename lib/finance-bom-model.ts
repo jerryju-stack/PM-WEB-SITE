@@ -1,3 +1,4 @@
+import {validateAssemblies,type AssemblyBom} from './finance-assembly-model.ts';
 import {invalid} from './contracts.ts';
 import {createHash} from 'node:crypto';
 import type {FinanceSnapshot,FixedDecimal} from './finance-contracts.ts';
@@ -11,7 +12,7 @@ export type PurchaseQuote={key:string;series:string;revision:number;material:str
 export type Selection={key:string;material:string;condition:string;period:string;quote:string};
 export type Usage={key:string;material:string;parentMaterial:string|null;product:string;market:string|null;period:string;
   selection:string|null;priceKey:string;source:string;reason:string};
-export type MaterialBom={fingerprint:string;materials:Material[];quotes:PurchaseQuote[];selections:Selection[];usages:Usage[]};
+export type MaterialBom={fingerprint:string;materials:Material[];quotes:PurchaseQuote[];selections:Selection[];usages:Usage[];assembly?:AssemblyBom};
 
 export const bomFingerprint=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value,(_,v)=>
   v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0)):v)).digest('hex');
@@ -49,6 +50,7 @@ export function validateMaterialBom(s:FinanceSnapshot,model:MaterialBom){
   }
   const usageKeys=new Set(model.usages.map(r=>r.key));
   if(s.inputs.some(r=>r.metricKey==='p08.part_price'||r.metricKey==='p08.part_quantity'&&!usageKeys.has(r.key)))invalid('Use material BOM commands to change these rows.');
+  if(model.assembly!==undefined)validateAssemblies(s,model);
   return model;
 }
 

@@ -1,9 +1,9 @@
 import type {DatabaseSync} from 'node:sqlite';
-import {materialTables} from './finance-bom-storage.ts';
+import {materialTables,assemblyTables} from './finance-bom-storage.ts';
 
 export const financeTables = [
   'finance_versions','finance_products','finance_markets','finance_lines','finance_periods',
-  'finance_sources','finance_inputs','finance_events','finance_project_state','finance_changes','finance_receipts',...materialTables
+  'finance_sources','finance_inputs','finance_events','finance_project_state','finance_changes','finance_receipts',...materialTables,...assemblyTables
 ];
 export const financeEditCapabilities = {
   commercial:'financeCommercialEdit', bom:'financeBomEdit', operations:'financeOperationsEdit',
