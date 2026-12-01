@@ -255,6 +255,22 @@
   .timing-workspace .timing-metrics .project-dates>span { margin: 0; }
   .timing-workspace .gantt-workspace { height: max(350px,calc(100dvh - 450px)); }
 }
+
+.timing-workspace { --plan-date-bg: #21354d; --actual-date-bg: #173d34; }
+:root[data-theme="light"] .timing-workspace { --plan-date-bg: #e5f0ff; --actual-date-bg: #e0f3e8; }
+.timing-workspace #timing-stage { max-width: 13em; min-height:32px; color:var(--ds-text); background:var(--ds-surface); }
+.timing-workspace .task-table { min-width: 1570px; }
+.timing-workspace .task-table tr :is(td,th).plan-date,.timing-workspace .drawer-date.plan-date { background: var(--plan-date-bg); color:var(--ds-text); }
+.timing-workspace .task-table tr :is(td,th).actual-date,.timing-workspace .drawer-date.actual-date { background: var(--actual-date-bg); color:var(--ds-text); }
+.timing-workspace .task-table th:is(.plan-date,.actual-date) { width:145px; }
+.timing-workspace .actual-end,.timing-workspace .actual-end input { font-weight:750; }
+.timing-workspace .drawer-date { border-radius:6px; padding:9px; }
+.timing-workspace .drawer-date strong { display:block; font-variant-numeric:tabular-nums; }
+.timing-workspace .drawer-date:not(.actual-end) strong { font-weight:500; }
+:root .timing-workspace .summary-bar.finished-bar,:root .timing-workspace .summary-bar.finished-bar .bar-fill { background:#17754c; }
+:root .timing-workspace .summary-bar.finished-bar::before,:root .timing-workspace .summary-bar.finished-bar::after { border-top-color:#17754c; }
+:root .timing-workspace .timeline-row:nth-child(even) .task-bar.finished-bar .bar-fill { background:#2b855d; }
+:root .timing-workspace .cancelled-bar,:root .timing-workspace .cancelled-bar .bar-fill { background:#777e82; }
 @media(max-width:760px) {
   .timing-workspace .station-header { padding: 0 16px; gap: 12px; }
   .timing-workspace .station-account { font-size: 12px; }

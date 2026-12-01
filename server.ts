@@ -15,7 +15,7 @@ import { audit } from './lib/audit.ts';
 import type { WriteContext } from './lib/audit.ts';
 import { resourceWriter } from './lib/resources.ts';
 import { timingDrafts } from './lib/timing-drafts.ts';
-import { timingVersions } from './lib/timing-versions.ts';
+import { timingVersions,policyFor } from './lib/timing-versions.ts';
 import {catalog} from './lib/catalog.ts';
 import {FinanceApprovalConflict,financeService} from './lib/finance.ts';
 import {financeTimingHeader,recordFinanceTime,timeFinance} from './lib/finance-performance.ts';
@@ -269,7 +269,8 @@ const server=http.createServer(async(req,res)=>{
         const project=store.get('projects',parts[2]);if(!project)fail('项目不存在',404);
         const leaseToken=req.headers['x-timing-lease'];let activePlan;
         if(leaseToken){permissions.requireCap(user,'timingEdit',project.id);drafts.check(project.id,{leaseToken},context);if(drafts.state(project.id).draft)activePlan=drafts.plan(project.id);}
-        return json(200,{project:activePlan?.project??project,tasks:activePlan?.tasks??store.tasks(project.id),executionRevision:store.revision(project.id),executionTaskIds:store.tasks(project.id).map(t=>t.id),...drafts.state(project.id),attachments:attached(project.id),revision:activePlan?.project.taskRevision??store.revision(project.id),members:permissions.can(user,'membersRead',project.id)?permissions.members(user,project.id):[],capabilities:capabilities.filter(cap=>permissions.can(user,cap,project.id))});
+        const timing=activePlan?activePlan.timing:store.timingData(project.id);
+        return json(200,{statusDate:timing?.statusDate,schedulePolicy:policyFor(timing),project:activePlan?.project??project,tasks:activePlan?.tasks??store.tasks(project.id),executionRevision:store.revision(project.id),executionTaskIds:store.tasks(project.id).map(t=>t.id),...drafts.state(project.id),attachments:attached(project.id),revision:activePlan?.project.taskRevision??store.revision(project.id),members:permissions.can(user,'membersRead',project.id)?permissions.members(user,project.id):[],capabilities:capabilities.filter(cap=>permissions.can(user,cap,project.id))});
       }
       if((parts[1]==='projects'||parts[1]==='articles')&&parts.length===3&&method==='GET') {
         const item=store.get(parts[1],parts[2]);if(!item)fail('记录已删除或不存在',404);if(parts[1]==='projects')permissions.requireRead(user,item.id);else if(!permissions.articleRead(user,item))fail('资源不存在或无权访问',user?404:401);return json(200,item);
