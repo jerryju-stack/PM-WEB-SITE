@@ -7,7 +7,7 @@ export type Article = Omit<Project, 'taskRevision'>;
 export type ResourceWrite = { title?: string; description?: string; category?: string; date?: string; startDate?: string; content?: string; owner?: string; version?: number };
 export type DeleteWrite = { version: number; taskRevision?: number };
 export type ResourceResult = { ok: true; id: string; version: number; item: Project | Article };
-export type TaskWrite = Partial<Pick<Task, 'title' | 'owner' | 'notes' | 'status' | 'parentId' | 'kind' | 'order' | 'start' | 'end' | 'duration' | 'progress' | 'predecessors'>> & { revision: number };
+export type TaskWrite = Partial<Pick<Task, 'title' | 'owner' | 'notes' | 'status' | 'parentId' | 'kind' | 'order' | 'start' | 'end' | 'actualStart' | 'actualEnd' | 'duration' | 'progress' | 'predecessors'>> & { revision: number };
 export type TaskResult = { tasks: Task[]; revision: number; id?: string; project: Project };
 export const invalid = (message: string, status = 400): never => { throw Object.assign(Error(message), { status }); };
 export function objectInput(value: unknown): Record<string, unknown> {
@@ -35,7 +35,7 @@ export function taskInput(value: unknown): TaskWrite {
   const raw = objectInput(value), out: TaskWrite = { revision: versionInput(raw.revision, '排期') };
   for (const [key, max] of [['title',200],['owner',100],['notes',20000],['status',100]] as const) if (raw[key] !== undefined) out[key] = stringInput(raw[key],key,max);
   if (out.status !== undefined && !['计划中','进行中','已暂停','已完成'].includes(out.status)) invalid('任务状态无效');
-  for (const key of ['start','end','parentId'] as const) if (raw[key] !== undefined) { if (raw[key] !== null && typeof raw[key] !== 'string') invalid(key+'格式无效'); out[key] = raw[key] as string | null; }
+  for (const key of ['start','end','actualStart','actualEnd','parentId'] as const) if (raw[key] !== undefined) { if (raw[key] !== null && typeof raw[key] !== 'string') invalid(key+'格式无效'); out[key] = raw[key] as string | null; }
   for (const key of ['duration','progress','order'] as const) if (raw[key] !== undefined) {
     if (typeof raw[key] !== 'number' || !Number.isFinite(raw[key])) invalid(key+'应为有效数字');
     out[key] = raw[key] as number;

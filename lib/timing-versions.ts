@@ -4,7 +4,7 @@ import type { WriteContext } from './audit.ts';
 import { audit } from './audit.ts';
 import { invalid, objectInput, versionInput } from './contracts.ts';
 import type { Project } from './contracts.ts';
-import type { Task } from './schedule.ts';
+import type { Task, TimingData } from './schedule.ts';
 import {decodeCursor,encodeCursor,pageSize} from './pagination.ts';
 import type {PageOptions} from './pagination.ts';
 import {indexMissingHistory,planDigest,recordHistory} from './history-index.ts';
@@ -13,7 +13,7 @@ import {taskIndex} from './task-index.ts';
 export type VersionKind = 'baseline' | 'version' | 'final';
 export type SaveVersionRequest = {kind:VersionKind;name:string;reason:string;revision:number;projectVersion:number;requestKey:string};
 export type PlanSnapshot = {
-  format: 1; project: Project; tasks: Task[];
+  format: 1; timing?: TimingData; project: Project; tasks: Task[];
   schedulePolicy: { id: string; workweek: number[]; dependency: string; durationUnit: string; dateBasis: string };
 };
 export type TimingVersion = {
@@ -21,6 +21,7 @@ export type TimingVersion = {
   savedAt: string; actorUid: string; actorName: string; revision: number; projectVersion: number; sourceVersion?:string|null; sourceRevision?:number;
 };
 export const schedulePolicy = { id:'weekday-fs-v1', workweek:[1,2,3,4,5], dependency:'FS / next workday', durationUnit:'workday / inclusive', dateBasis:'YYYY-MM-DD / UTC calendar date' };
+export const policyFor = (timing?:TimingData) => timing?.policy==='input-dates-v3'?{...schedulePolicy,id:timing.policy,dependency:'记录型前置，按输入日期',durationUnit:'workday / inclusive'}:schedulePolicy;
 const metadata = (row:any):TimingVersion => ({ id:row.id,projectId:row.project_id,kind:row.kind,sequence:row.sequence,name:row.name,reason:row.reason,savedAt:row.saved_at,actorUid:row.actor_uid,actorName:row.actor_name,revision:row.revision,projectVersion:row.project_version,...(row.source_revision!=null?{sourceVersion:row.source_version,sourceRevision:row.source_revision}:{}) });
 
 
@@ -70,7 +71,8 @@ export function timingVersions(store:Store) {
   function current(projectId:string):PlanSnapshot {
     const project=store.get('projects',projectId);if(!project)invalid('项目不存在',404);
     // Persist the calculated values as-is; neither capture nor historical reads call schedule().
-    return {format:1,project,tasks:store.tasks(projectId),schedulePolicy};
+    const timing=store.timingData(projectId);
+    return {format:1,project,tasks:store.tasks(projectId),...(timing?{timing}:{}),schedulePolicy:policyFor(timing)};
   }
   function save(projectId:string,value:unknown,context:WriteContext) {
     const body=objectInput(value), revision=versionInput(body.revision,'排期'), projectVersion=versionInput(body.projectVersion,'项目');
@@ -122,16 +124,17 @@ export function comparePlans(from:PlanSnapshot,to:PlanSnapshot) {
     const before=left.get(id),after=right.get(id);
     if(!before||!after){const type=before?'removed':'added';summary[type]++;differences.push({id,title:(after??before)!.title,type,before:before??null,after:after??null,changes:[]});continue;}
     const changes:PlanChange[]=[];
-    for(const [field,label] of [['title','任务名称'],['start','开始日期'],['end','结束日期'],['duration','工期（工作日）'],['owner','负责人'],['kind','任务类型 / 里程碑'],['progress','进度（%）'],['status','状态'],['notes','备注']] as const){
-      if(before[field]!==after[field]){
+    for(const [field,label] of [['title','任务名称'],['start','计划开始'],['end','计划结束'],['actualStart','实际开始'],['actualEnd','实际结束'],['duration','工期（工作日）'],['owner','负责人'],['kind','任务类型 / 里程碑'],['progress','进度（%）'],['status','状态'],['notes','备注']] as const){
+      if((before[field]??null)!==(after[field]??null)){
         const kinds={task:'普通任务',summary:'汇总阶段',milestone:'里程碑'};
-        const text=(t:Task)=>field==='kind'?kinds[t.kind]:String(t[field]??'未排期');
-        const date=field==='start'||field==='end';
+        const text=(t:Task)=>field==='kind'?kinds[t.kind]:String(t[field]??(field.startsWith('actual')?'空':'未排期'));
+        const date=field==='start'||field==='end'||field==='actualStart'||field==='actualEnd';
         // UTC midnight arithmetic avoids DST; null endpoints have no numeric offset.
         const delta=date?(before[field]&&after[field]?(Date.parse(after[field]+'T00:00:00Z')-Date.parse(before[field]+'T00:00:00Z'))/86400000:null):undefined;
         changes.push({field,label,before:text(before),after:text(after),...(date?{delta}:{})});
       }
     }
+    if(JSON.stringify(before.source)!==JSON.stringify(after.source))changes.push({field:'source',label:'来源记录',before:JSON.stringify(before.source??null),after:JSON.stringify(after.source??null)});
     if(JSON.stringify([...before.predecessors].sort())!==JSON.stringify([...after.predecessors].sort()))changes.push({field:'predecessors',label:'依赖 / FS',before:before.predecessors.map(id=>taskLabel(id,left)).join('、')||'无',after:after.predecessors.map(id=>taskLabel(id,right)).join('、')||'无'});
     if(before.parentId!==after.parentId||before.order!==after.order||JSON.stringify(leftTree.get(id))!==JSON.stringify(rightTree.get(id))){
       const text=(t:Task,tree:ReturnType<typeof hierarchy>,tasks:Map<string,Task>)=>`${tree.get(id)?.wbs??'—'} · ${t.parentId?taskLabel(t.parentId,tasks):'一级目录'} · 排序 ${t.order}`;
@@ -140,6 +143,8 @@ export function comparePlans(from:PlanSnapshot,to:PlanSnapshot) {
     if(changes.length){summary.changed++;differences.push({id,title:after.title,type:'changed',before,after,changes});}else summary.unchanged++;
   }
   const projectChanges:PlanChange[]=[];
+  if(from.schedulePolicy.id!==to.schedulePolicy.id)projectChanges.push({field:'policy',label:'排期口径',before:from.schedulePolicy.dependency,after:to.schedulePolicy.dependency});
+  if(JSON.stringify(from.timing)!==JSON.stringify(to.timing))projectChanges.push({field:'timing',label:'状态日期 / 来源明细',before:(from.timing?.statusDate??'')+' · '+(from.timing?.details.length??0)+' 行',after:(to.timing?.statusDate??'')+' · '+(to.timing?.details.length??0)+' 行'});
   for(const field of ['title','description','owner','category','startDate','date','status','progress','content'] as const)if(from.project[field]!==to.project[field])projectChanges.push({field,label:({title:'项目名称',description:'项目说明',owner:'项目负责人',category:'项目分类',startDate:'项目开始',date:'项目结束',status:'项目状态',progress:'项目进度',content:'项目正文'})[field],before:String(from.project[field]??''),after:String(to.project[field]??'')});
   return {summary,differences,projectChanges,dateBasis:'日期偏移 = 目标日期 − 来源日期，按 UTC 日历日计算；正数表示延后，负数表示提前，未排期不计算偏移。工期使用快照中的工作日数。层级包含 WBS、父任务和排序变化。比较当前计划时仅包含服务器已保存数据，不包含本地草稿。'};
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { template, schedule, projectProgress } from './schedule.ts';
 import { applyMigrations } from './migrations.ts';
-import type { Task } from './schedule.ts';
+import type { Task, TimingData } from './schedule.ts';
 import { audit } from './audit.ts';
 import type { WriteContext } from './audit.ts';
 export const passwordHash = (value: string, salt: string) => scryptSync(value, salt, 64).toString('hex');
@@ -56,7 +56,11 @@ export function openStore(directory: string) {
   };
   const tasks = (projectId: string): Task[] => prepared('SELECT data FROM tasks WHERE project_id=? AND archived=0 ORDER BY rowid').all(projectId).map((row: any) => JSON.parse(row.data));
   const revision = (id: string): number => Number((prepared('SELECT revision FROM projects WHERE id=?').get(id) as any)?.revision || 0);
-  function saveTasks(projectId: string, values: Task[], expected?: number, context?: WriteContext, committed?:()=>void, preserveRemoved=false) {
+  const timingData = (id:string): TimingData|undefined => {
+    const row=prepared('SELECT value FROM meta WHERE key=?').get('timing-plan:'+id);
+    return row?JSON.parse(String(row.value)):undefined;
+  };
+  function saveTasks(projectId: string, values: Task[], expected?: number, context?: WriteContext, committed?:()=>void, preserveRemoved=false, timing=timingData(projectId)) {
     return transaction(() => {
       if (!get('projects',projectId)) throw Object.assign(Error('项目不存在'), { status: 404 });
       if (values.some(t => t.projectId !== projectId)) throw Error('任务必须属于本项目');
@@ -64,7 +68,7 @@ export function openStore(directory: string) {
       const beforeProject=get('projects',projectId),beforeTasks = tasks(projectId), beforeRevision = revision(projectId);
       const beforeAttachments = prepared('SELECT a.* FROM attachments a JOIN tasks t ON a.task_id=t.id WHERE t.project_id=?').all(projectId) as any[];
       const hadLeaves = beforeTasks.some(t => t.kind !== 'summary');
-      const normalized = schedule(values), ids = new Set(normalized.map(t => t.id)),beforeById=new Map(beforeTasks.map(t=>[t.id,t]));
+      const normalized = schedule(values,timing), ids = new Set(normalized.map(t => t.id)),beforeById=new Map(beforeTasks.map(t=>[t.id,t]));
       if(prepared('SELECT 1 FROM tasks WHERE id IN(SELECT value FROM json_each(?)) AND project_id<>? LIMIT 1').get(JSON.stringify([...ids]),projectId))throw Error('任务 ID 属于其他项目');
       for (const t of normalized) prepared('INSERT INTO tasks(id,project_id,parent_id,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id,data=excluded.data,archived=0').run(t.id,projectId,t.parentId,JSON.stringify(t));
       for (const old of beforeTasks) if (!ids.has(old.id)) {
@@ -85,6 +89,7 @@ export function openStore(directory: string) {
       }
       for (const task of beforeTasks) if (!ids.has(task.id)) audit(db,context,'tasks',task.id,task,null,versions);
       for (const row of beforeAttachments) if (!prepared('SELECT 1 FROM attachments WHERE id=?').get(row.id)) audit(db,context,'attachments',row.id,row,null,versions);
+      if(timing) prepared('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run('timing-plan:'+projectId,JSON.stringify(timing));
       committed?.();
       return normalized;
     });
@@ -101,7 +106,7 @@ export function openStore(directory: string) {
       prepared('INSERT INTO meta VALUES(?,?)').run('initialized','1');
     });
   }
-  return { db, all, get, put, remove, tasks, revision, saveTasks, transaction, directory };
+  return { db, all, get, put, remove, tasks, revision, timingData, saveTasks, transaction, directory };
 }
 
 export type Store = ReturnType<typeof openStore>;

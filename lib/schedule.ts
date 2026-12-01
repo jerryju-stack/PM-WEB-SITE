@@ -1,8 +1,14 @@
 import {taskIndex} from './task-index.ts';
+export type TimingData = {
+  policy: 'input-dates-v3' | 'weekday-fs-v1'; statusDate: string;
+  sourceDate?: string; details: { values: (number|string)[]; taskIds: string[] }[];
+};
 export type Task = {
   id: string; projectId: string; parentId: string | null; order: number;
   title: string; kind: 'summary' | 'task' | 'milestone'; owner: string;
   start: string | null; end: string | null; duration: number; progress: number;
+  actualStart?: string|null; actualEnd?: string|null;
+  source?: { row: string|number; status: string; note: string; summaryProgress?: number; summaryStart?: string|null };
   status: string; notes: string; predecessors: string[];
 };
 export const stages = ['Customer Mile Stone', 'RFQ Quotation', 'Project kick off', 'CV', 'DV', 'PV', 'PPAP', 'SOP'];
@@ -61,7 +67,16 @@ export const progressPercent = (total: ProgressTotals): number => {
 };
 export const projectProgress = (tasks: Task[]): number => progressPercent(sumTotals(tasks.filter(t => t.kind !== 'summary').map(leafTotals)));
 
-export function schedule(input: Task[]): Task[] {
+export function schedule(input: Task[], timing?: TimingData): Task[] {
+  const reference = timing?.policy === 'input-dates-v3';
+  function status(t:Task) {
+    if (t.source?.status==='Cancelled') return '已取消';
+    if (t.kind!=='summary' && t.source?.status==='Complete' && t.progress>=100 && !t.actualEnd) return '日期待核';
+    if (!t.start || !t.end) return '未排期';
+    if (t.progress===100) return '已完成';
+    if (t.end<timing!.statusDate) return '逾期';
+    return t.start>timing!.statusDate?'未开始':'进行中';
+  }
   const tasks = structuredClone(input), index=taskIndex(tasks),byId=index.byId;
   const children = (id: string) => index.children.get(id)??[];
   if (byId.size !== tasks.length) throw inputError('任务编号重复');
@@ -73,11 +88,21 @@ export function schedule(input: Task[]): Task[] {
     if (t.kind !== 'summary' && (!Number.isFinite(t.progress) || t.progress < 0 || t.progress > 100)) throw inputError('进度应在 0–100 之间');
     const seen = new Set([t.id]); let p = t.parentId;
     while (p) { if (seen.has(p)) throw inputError('任务层级不能循环'); seen.add(p); const parent = byId.get(p); if (!parent) throw inputError('父任务不存在'); if (parent.projectId !== t.projectId) throw inputError('父任务必须属于同一项目'); p = parent.parentId; }
-    if (t.kind === 'summary' && t.predecessors.length) throw inputError('请在子任务上设置前置任务，汇总阶段不设置依赖');
+    for (const d of [t.actualStart,t.actualEnd]) if (d != null) dateValue(d);
+    if (t.actualStart && t.actualEnd && t.actualStart>t.actualEnd) throw inputError('实际结束不能早于实际开始');
+    if (!reference && t.kind === 'summary' && t.predecessors.length) throw inputError('请在子任务上设置前置任务，汇总阶段不设置依赖');
     for (const id of t.predecessors) {
       const predecessor = byId.get(id);
       if (!predecessor || predecessor.projectId !== t.projectId) throw inputError('前置任务不存在或不属于本项目');
-      if (predecessor.kind === 'summary' || children(id).length) throw inputError('前置任务须为普通任务或里程碑');
+      if (!reference && (predecessor.kind === 'summary' || children(id).length)) throw inputError('前置任务须为普通任务或里程碑');
+    }
+    if (reference && t.kind!=='summary') {
+      if(t.start) dateValue(t.start);
+      if(t.end) dateValue(t.end);
+      if(t.kind==='milestone' && t.start!==t.end) throw inputError('里程碑的计划日期须为同一天');
+      t.duration=t.start && t.end && t.kind!=='milestone'?workdays(t.start,t.end):0;
+      t.status=status(t);
+      continue;
     }
     if (t.kind !== 'summary' && t.start) t.start = nextWorkday(t.start);
     if (t.kind === 'milestone') t.duration = 0;
@@ -100,7 +125,7 @@ export function schedule(input: Task[]): Task[] {
     }
     visiting.delete(t.id); visited.add(t.id);
   }
-  tasks.filter(t => t.kind !== 'summary').forEach(visit);
+  if (!reference) tasks.filter(t => t.kind !== 'summary').forEach(visit);
   function rollup(t: Task): ProgressTotals {
     const items = children(t.id);
     if (t.kind !== 'summary') return leafTotals(t);
@@ -109,8 +134,18 @@ export function schedule(input: Task[]): Task[] {
     t.end = dated.length ? dated.map(x => x.end!).sort().at(-1)! : null;
     t.duration = t.start && t.end ? workdays(t.start, t.end) : 0;
     const total = sumTotals(totals);
-    t.progress = progressPercent(total);
+    const participating = items.filter(x=>x.source?.status!=='Cancelled');
+    const starts = participating.flatMap(x=>x.actualStart?[x.actualStart]:[]);
+    if(t.source?.summaryStart) starts.push(t.source.summaryStart);
+    if(reference || starts.length || participating.some(x=>x.actualEnd!==undefined) || t.actualStart!==undefined || t.actualEnd!==undefined) {
+      t.actualStart=starts.sort()[0]??null;
+      t.actualEnd=participating.length && participating.every(x=>x.progress>=100 && x.actualEnd)
+        ? participating.map(x=>x.actualEnd!).sort().at(-1)! : null;
+    }
+    t.progress = reference && !t.actualEnd && t.source?.status==='In Progress' && t.source.summaryProgress!=null
+      ? t.source.summaryProgress : progressPercent(total);
     t.status = t.progress === 100 ? '已完成' : t.progress > 0 ? '进行中' : '计划中';
+    if(reference)t.status=status(t);
     return total;
   }
   tasks.filter(t => !t.parentId).forEach(rollup);

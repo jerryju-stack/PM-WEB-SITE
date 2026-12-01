@@ -1,14 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './database.ts';
 import type { WriteContext } from './audit.ts';
-import type { Task } from './schedule.ts';
+import type { Task, TimingData } from './schedule.ts';
 import { schedule, projectProgress } from './schedule.ts';
 import { invalid, objectInput, versionInput } from './contracts.ts';
-import { timingVersions, comparePlans } from './timing-versions.ts';
+import { timingVersions, comparePlans, policyFor } from './timing-versions.ts';
 import type { PlanSnapshot } from './timing-versions.ts';
 import { writeTasks } from './task-writes.ts';
 import { audit } from './audit.ts';
 import {recordHistory} from './history-index.ts';
+
+export function decodeDraft(payload:string): {tasks:Task[];timing?:TimingData} {
+ const value=JSON.parse(payload);
+ return Array.isArray(value)?{tasks:value}:value;
+}
+const encodeDraft=(tasks:Task[],timing?:TimingData)=>JSON.stringify(timing?{tasks,timing}:tasks);
 
 export const EDIT_LEASE_MS=30_000;
 export function timingDrafts(store:Store,now=()=>Date.now()) {
@@ -29,9 +35,9 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
  }
  function plan(p:string,d=row(p)):PlanSnapshot {
   if(!d)invalid('草稿不存在',404);
-  const current=plans.current(p),tasks=JSON.parse(d.payload) as Task[],leaves=tasks.filter(t=>t.kind!=='summary');
+  const current=plans.current(p),{tasks,timing}=decodeDraft(d.payload),leaves=tasks.filter(t=>t.kind!=='summary');
   const progress=projectProgress(tasks);
-  return {...current,project:{...current.project,taskRevision:d.revision,...(leaves.length?{progress,status:progress===100?'已完成':progress>0?'进行中':'计划中'}:{})},tasks};
+  return {...current,timing,schedulePolicy:policyFor(timing),project:{...current.project,taskRevision:d.revision,...(leaves.length?{progress,status:progress===100?'已完成':progress>0?'进行中':'计划中'}:{})},tasks};
  }
  function archive(p:string,snapshot:PlanSnapshot,kind:'unadopted'|'previous',c:WriteContext,sourceVersion:string|null,sourceRevision:number) {
   const id=randomUUID();store.db.prepare('INSERT INTO timing_archives(id,project_id,kind,name,reason,saved_at,actor_uid,actor_name,revision,project_version,snapshot,source_version,source_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -42,9 +48,9 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
  function create(p:string,source:string|undefined,c:WriteContext) {
   const current=plans.current(p),saved=source?plans.get(p,source):null;
   const latest=new Map(current.tasks.map(t=>[t.id,t]));
-  const tasks=saved?schedule(saved.plan.tasks.map(t=>{const live=latest.get(t.id);return live?{...t,progress:live.progress,status:live.status}:t;})):current.tasks;
+  const tasks=saved?schedule(saved.plan.tasks.map(t=>{const live=latest.get(t.id);return live?{...t,progress:live.progress,status:live.status,actualStart:live.actualStart,actualEnd:live.actualEnd}:t;}),saved.plan.timing):current.tasks;
   store.db.prepare('INSERT INTO timing_drafts(project_id,id,source_version,source_revision,source_label,base_revision,payload,actor_uid,actor_name,saved_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-   .run(p,randomUUID(),source??null,saved?saved.version.revision:current.project.taskRevision,saved?(saved.version.kind==='version'?'V'+saved.version.sequence:saved.version.kind==='baseline'?'基线':saved.version.kind==='final'?'最终版本':saved.version.kind==='unadopted'?'未采用':'原执行计划')+' · '+saved.version.name:'当前执行计划',current.project.taskRevision,JSON.stringify(tasks),c.actorUid!,c.actorName,new Date(now()).toISOString());
+   .run(p,randomUUID(),source??null,saved?saved.version.revision:current.project.taskRevision,saved?(saved.version.kind==='version'?'V'+saved.version.sequence:saved.version.kind==='baseline'?'基线':saved.version.kind==='final'?'最终版本':saved.version.kind==='unadopted'?'未采用':'原执行计划')+' · '+saved.version.name:'当前执行计划',current.project.taskRevision,encodeDraft(tasks,(saved?.plan??current).timing),c.actorUid!,c.actorName,new Date(now()).toISOString());
  }
  function start(p:string,value:unknown,c:WriteContext) {
   const b=objectInput(value);if(!c.actorUid)invalid('请先登录',401);
@@ -69,11 +75,11 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
  function heartbeat(p:string,b:unknown,c:WriteContext) {check(p,b,c);store.db.prepare('UPDATE timing_edit_leases SET expires_at=? WHERE project_id=?').run(now()+EDIT_LEASE_MS,p);return state(p);}
  function release(p:string,b:unknown,c:WriteContext) {const value=objectInput(b);store.db.prepare('DELETE FROM timing_edit_leases WHERE project_id=? AND token=? AND actor_uid=?').run(p,typeof value.leaseToken==='string'?value.leaseToken:'',c.actorUid??'');return {ok:true};}
  function view(p:string,b:unknown,c:WriteContext) {checkedDraft(p,b,c);return plan(p);}
- function persist(p:string,tasks:Task[],b:unknown,c:WriteContext,committed:(()=>void)|undefined,prepared:boolean,beforeCommit?:()=>void) {
+ function persist(p:string,tasks:Task[],b:unknown,c:WriteContext,committed:(()=>void)|undefined,prepared:boolean,beforeCommit?:()=>void,timing?:TimingData) {
   return store.transaction(()=>{
-   const d=checkedDraft(p,b,c),normalized=prepared?tasks:schedule(tasks);
+   const d=checkedDraft(p,b,c),context=timing??decodeDraft(d.payload).timing,normalized=prepared?tasks:schedule(tasks,context);
    if(normalized.some(t=>t.projectId!==p))invalid('任务必须属于本项目');
-   const payload=JSON.stringify(normalized);beforeCommit?.();
+   const payload=encodeDraft(normalized,context);beforeCommit?.();
    // A lease can expire while synchronous normalization/serialization is running.
    // Recheck at the write boundary even though no other request can interleave here.
    checkedDraft(p,b,c);
@@ -85,13 +91,13 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
    committed?.();return {...state(p),plan:plan(p)};
   });
  }
- const save=(p:string,tasks:Task[],b:unknown,c:WriteContext,committed?:()=>void)=>persist(p,tasks,b,c,committed,false);
+ const save=(p:string,tasks:Task[],b:unknown,c:WriteContext,committed?:()=>void,timing?:TimingData)=>persist(p,tasks,b,c,committed,false,undefined,timing);
  // Only the trusted file-computation result may use this path; never accept a client normalization flag.
- const savePrepared=(p:string,tasks:Task[],b:unknown,c:WriteContext,committed?:()=>void,beforeCommit?:()=>void)=>persist(p,tasks,b,c,committed,true,beforeCommit);
+ const savePrepared=(p:string,tasks:Task[],b:unknown,c:WriteContext,committed?:()=>void,beforeCommit?:()=>void,timing?:TimingData)=>persist(p,tasks,b,c,committed,true,beforeCommit,timing);
  function mutate(p:string,id:string|undefined,method:string,b:unknown,c:WriteContext) {
   const d=checkedDraft(p,b,c);let result:any;
   // Reuse task validation/calculation with a draft-backed store; no live task SQL runs.
-  const scoped={...store,tasks:()=>JSON.parse(d.payload),revision:()=>Number(row(p).revision),get:(table:string,key:string)=>table==='projects'?plan(p).project:store.get(table,key),
+  const scoped={...store,tasks:()=>decodeDraft(d.payload).tasks,timingData:()=>decodeDraft(d.payload).timing,revision:()=>Number(row(p).revision),get:(table:string,key:string)=>table==='projects'?plan(p).project:store.get(table,key),
    saveTasks:(_p:string,tasks:Task[])=>{result=save(p,tasks,b,c);return result.plan.tasks;}};
   const changed=writeTasks(scoped,p,id,method,b,c);
   return {tasks:result.plan.tasks,project:result.plan.project,revision:result.draft.revision,draft:result.draft,id:changed.id,removed:[]};
@@ -118,7 +124,7 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
    recordHistory(store.db,'version',id,p,current);
    audit(store.db,c,'timing-versions',id,null,{projectId:p,sequence,sourceVersion:d.source_version,sourceRevision:d.source_revision});
    result={changed:true,revision:store.revision(p),versionId:id,sequence};finish(result,id);
-  },true);
+  },true,proposed.timing);
   return result;
  }
  return {state,start,heartbeat,release,check,view,save,savePrepared,mutate,adopt,plan};
