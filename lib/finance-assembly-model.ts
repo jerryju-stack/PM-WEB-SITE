@@ -4,10 +4,10 @@ import {financeKey} from './finance-contracts.ts';
 import type {FinanceSnapshot} from './finance-contracts.ts';
 import type {MaterialBom} from './finance-bom-model.ts';
 
-export type AssemblyRevision={key:string;definition:string;revision:number;material:string;base:string;unit:string;source:string};
+export type AssemblyRevision={key:string;definition:string;revision:number;material:string;base:string;unit:string;source:string;retired?:boolean};
 export type AssemblyChoice={mode:'make'|'buy';child:string|null;condition:string|null};
 export type AssemblyPosition=AssemblyChoice & {key:string;owner:string;slot:string;order:number;material:string;quantity:string;
-  unit:string;factor:string|null;adjustment:string;source:string;origin?:string;asset?:string};
+  unit:string;factor:string|null;adjustment:string;adjustmentCurrency?:string;source:string;origin?:string;asset?:string};
 export type AssemblyBinding=AssemblyChoice & {key:string;usage:string;market:string|null};
 export type AssemblyBom={version:1;revisions:AssemblyRevision[];positions:AssemblyPosition[];bindings:AssemblyBinding[];mappings?:BomMappings};
 export const emptyAssembly=():AssemblyBom=>({version:1,revisions:[],positions:[],bindings:[]});
@@ -38,19 +38,19 @@ export function validateAssemblies(s:FinanceSnapshot,bom:MaterialBom){
   const definitionMaterial=new Map<string,string>();
   for(const r of revisions.values()){
     const m=materials.get(r.material);
-    if(!m||!sources.has(r.source)||!positive(r.base)||m.unit!==r.unit||!Number.isSafeInteger(r.revision)||r.revision<1||
+    if(r.retired!==undefined&&typeof r.retired!=='boolean'||!m||!sources.has(r.source)||!positive(r.base)||m.unit!==r.unit||!Number.isSafeInteger(r.revision)||r.revision<1||
       definitionMaterial.has(r.definition)&&definitionMaterial.get(r.definition)!==r.material)invalid('Invalid revision, base yield or unit at '+r.key);
     definitionMaterial.set(financeKey(r.definition),r.material);
     unique(['revision',r.definition,r.revision],r.key);
   }
   function choice(c:AssemblyChoice,material:string,path:string){
-    if(!['make','buy'].includes(c.mode)||c.child!==null&&revisions.get(c.child)?.material!==material||
+    if(!['make','buy'].includes(c.mode)||c.child!==null&&(revisions.get(c.child)?.material!==material||revisions.get(c.child)?.retired===true)||
       c.condition!==null&&(!unitCondition(c.condition)))invalid('Invalid assembly choice or child revision at '+path+' → '+c.child);
   }
   const children=new Map<string,AssemblyPosition[]>(),assets=new Set(s.inputs.filter(i=>i.metricKey==='p08.tooling').map(i=>i.conversion.assetKey));
   for(const p of a.positions){
     const path=p.owner+' / '+p.slot,m=materials.get(p.material);
-    if(!revisions.has(p.owner)||!m||!sources.has(p.source)||!decimal(p.quantity)||!decimal(p.adjustment,true)||
+    if(!revisions.has(p.owner)||!m||!sources.has(p.source)||!decimal(p.quantity)||!decimal(p.adjustment,true)||p.adjustmentCurrency!==undefined&&!Object.hasOwn(s.policy.currencyScales,p.adjustmentCurrency)||
       !unit(p.unit)||p.factor!==null&&(!positive(p.factor)||p.unit===m.unit&&Number(p.factor)!==1)||
       !Number.isSafeInteger(p.order)||p.order<0||p.asset!==undefined&&!assets.has(p.asset))invalid('Invalid assembly position '+path);
     if(p.origin!==undefined)financeKey(p.origin);

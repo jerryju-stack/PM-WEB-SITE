@@ -53,7 +53,7 @@ export function changeAssembly(s:FinanceSnapshot,c:Record<string,unknown>,period
         if(quantity.cmp(Decimal.from(quantity.text(12))))return invalid('Choose a base yield that represents original usage exactly at '+u.key);
         const slot='from-'+businessSlug(u.key),sel=model.selections.find(q=>q.key===u.selection);
         a.positions.push({key:'pos-'+businessSlug(JSON.stringify([key,slot])),owner:key,slot,order:a.positions.length,material:u.material,
-          quantity:quantity.text(12),unit:model.materials.find(m=>m.key===u.material)!.unit,factor:null,adjustment:Decimal.from(adjustment.value).text(12),
+          quantity:quantity.text(12),unit:model.materials.find(m=>m.key===u.material)!.unit,factor:null,adjustment:Decimal.from(adjustment.value).text(12),adjustmentCurrency:adjustment.currency??s.currency,
           condition:sel?.condition??null,child:null,mode:'buy',origin:u.key,source:u.source,
           ...(typeof qty.conversion.toolingAssetKey==='string'?{asset:qty.conversion.toolingAssetKey}:{})});
         model.usages=model.usages.filter(row=>row!==u);
@@ -75,20 +75,25 @@ export function changeAssembly(s:FinanceSnapshot,c:Record<string,unknown>,period
     fields(['usage','market']);
     if(!existing)return invalid('Unknown binding at '+key);
     a.bindings=a.bindings.filter(b=>b!==existing);
+  }else if(c.action==='retire'){
+    fields([]);
+    const revision=a.revisions.find(r=>r.key===key);
+    if(!revision)return invalid('Unknown revision '+key);
+    revision.retired=true;
   }else if(c.action==='removeRevision'){
     fields([]);
     if(!a.revisions.some(r=>r.key===key))return invalid('Unknown revision '+key);
     a.revisions=a.revisions.filter(r=>r.key!==key);a.positions=a.positions.filter(p=>p.owner!==key);
   }else if(c.action==='position'){
-    fields(['owner','slot','order','material','quantity','unit','factor','adjustment','condition','mode','child','asset','source']);
+    fields(['owner','slot','order','material','quantity','unit','factor','adjustment','adjustmentCurrency','condition','mode','child','asset','source']);
     const previous=a.positions.find(p=>p.key===key);
     if(!owner||previous&&previous.owner!==owner.key)return invalid('Invalid position owner '+c.owner+' / '+key);
     const position:AssemblyPosition={key,owner:owner.key,slot:financeKey(c.slot??previous?.slot??key),order:Number(c.order??previous?.order??a.positions.length),
       material:financeKey(c.material),quantity:String(c.quantity),unit:String(c.unit??''),factor:c.factor==null?null:String(c.factor),
-      adjustment:String(c.adjustment??'0'),condition:c.condition==null?null:String(c.condition),child:c.child==null?null:financeKey(c.child),
+      adjustment:String(c.adjustment??'0'),adjustmentCurrency:String(c.adjustmentCurrency??previous?.adjustmentCurrency??s.currency),condition:c.condition==null?null:String(c.condition),child:c.child==null?null:financeKey(c.child),
       mode:c.mode as AssemblyPosition['mode'],source:financeKey(c.source??previous?.source??owner.source),
       ...(previous?.origin?{origin:previous.origin}:{}),...(c.asset?{asset:financeKey(c.asset)}:{})};
-    if(previous)Object.assign(previous,position);else a.positions.push(position);
+    if(previous){Object.assign(previous,position);if(!position.asset)delete previous.asset;}else a.positions.push(position);
   }else if(c.action==='removePosition'){
     fields(['owner']);
     if(!owner||!a.positions.some(p=>p.owner===owner.key&&p.key===key))return invalid('Unknown position '+c.owner+' / '+key);

@@ -19,7 +19,7 @@ const weight=(values:Decimal[])=>{
 export function createBusinessCalculation(builder:CalculationBuilder) {
   const snapshot=builder.snapshot,isArchive=archived(snapshot),stored=snapshot.inputs.filter(isBusiness);
   if(!stored.length&&!isArchive)return null;
-  const expand=assemblyExpansion(snapshot,builder.fxReference);
+  const expand=assemblyExpansion(snapshot,builder.fxReference,snapshot.currency);
   const persisted=new Set(stored.map(row=>row.key));
   const sharedDemands=new Map(snapshot.inputs.filter(row=>row.metricKey===sharedDemandMetric).map(row=>[row.key,row]));
   const closedYears=new Set(snapshot.periods.filter(p=>p.metadata.salesForecastClosed===true).map(p=>p.key));

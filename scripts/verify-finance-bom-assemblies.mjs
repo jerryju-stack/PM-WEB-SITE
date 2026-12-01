@@ -7,9 +7,9 @@ import {join,resolve} from 'node:path';
 const packages=process.env.PLAYWRIGHT_MODULES??join(homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules');
 const {chromium}=createRequire(join(packages,'playwright/package.json'))('playwright');
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-proxy-server']});
-async function verify(width){
+async function verify(width,wide=false){
   const directory=await mkdtemp(resolve('.deploy/assembly-browser-')),manifest=join(directory,'run.json');
-  const server=spawn(process.execPath,['scripts/finance-bom-preview.ts','--flat-assemblies'],{stdio:['ignore','pipe','inherit'],
+  const server=spawn(process.execPath,['scripts/finance-bom-preview.ts',wide?'--wide-assemblies':'--flat-assemblies'],{stdio:['ignore','pipe','inherit'],
     env:{...process.env,PORT:'0',COOKIE_SECURE:'0',BOM_REVIEW_RUN:manifest}});
   const context=await browser.newContext({viewport:{width,height:940}});
   try{
@@ -22,6 +22,25 @@ async function verify(width){
     const login=JSON.parse(await readFile(run.credentials,'utf8'));assert.equal((await context.request.post(base+'/api/login',{data:login})).status(),200);
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);
     await page.goto(base+'/projects/'+run.project+'/finance/bom?version='+run.draft+'&product=fdm20');
+    if(wide){
+      const tree=page.locator('#fin-assembly-tree');await tree.locator('summary').first().click();
+      await tree.locator('[data-branch] summary').filter({hasText:'BRACKET'}).click();
+      const positions=tree.locator('[data-branch] > ul');
+      await positions.getByRole('button',{name:/Show next positions/}).waitFor();
+      assert.equal(await positions.locator(':scope > li').count(),26);
+      await tree.getByRole('button',{name:/Show next positions/}).click();
+      assert.equal(await positions.locator(':scope > li').count(),41);
+      await page.getByRole('button',{name:/By material/}).click();
+      const screw=page.locator('[data-material]').filter({has:page.getByRole('button',{name:'SCREW',exact:true})});
+      assert.deepEqual((await screw.locator('td').allTextContents()).slice(0,2),['1250','1250']);
+      await screw.getByRole('button').click();
+      const paths=page.getByRole('region',{name:'Assembly paths',exact:true}).locator('tbody tr');
+      const counts=[];
+      for(let i=0;i<4;i++){if(i)await page.getByRole('button',{name:'Next paths'}).click();counts.push(await paths.count());}
+      assert.deepEqual(counts,[25,25,25,7]);assert.match(await screw.innerText(),/1,250|1250/);
+      assert.deepEqual(errors,[]);console.log('82 screw paths · pages '+counts.join('/')+' · 1,250 screws, shared branch reveals 25 then 41 positions');
+      return;
+    }
     const edit=()=>page.getByRole('button',{name:'Edit project finance',exact:true}).click();
     async function bracket(){await page.locator('[data-part-number="BRACKET"] button[data-bom-details]').click();}
     const form=action=>page.locator('form[data-assembly-action="'+action+'"]');
@@ -61,7 +80,12 @@ async function verify(width){
     if(await page.getByRole('button',{name:'Edit project finance',exact:true}).isVisible())await edit();
     await page.locator('details[data-position][open]').filter({hasText:'S10'}).waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    await page.getByRole('button',{name:/By material/}).click();await screw.getByRole('button').click();
+    await page.locator('form[data-child-quote] input[name="amount"]').fill('0.60');
+    await page.getByRole('button',{name:'Stage shared price'}).click();await save(6,'¥1,287.00');
+    await page.reload();await page.getByRole('button',{name:/By material/}).click();
+    assert.match(await screw.innerText(),/¥660.00/);
     assert.deepEqual(errors,[]);console.log(width+' px · create, convert, reuse, make/buy, detail, preview, save and refresh passed');
   }finally{await context.close();server.kill();}
 }
-try{for(const width of [1440,390])await verify(width);}finally{await browser.close();}
+try{for(const width of [1440,390])await verify(width);await verify(390,true);}finally{await browser.close();}

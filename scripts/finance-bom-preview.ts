@@ -6,11 +6,12 @@ import {openStore} from '../lib/database.ts';
 import {financeService} from '../lib/finance.ts';
 import {template} from '../lib/schedule.ts';
 import {bomScenario} from '../tests/fixtures/finance-bom.ts';
-import {flatAssemblyFixture,makeCommands} from '../tests/fixtures/finance-assemblies.ts';
+import {flatAssemblyFixture,makeCommands,assembly as assemblyCommand} from '../tests/fixtures/finance-assemblies.ts';
 import {inventoryBom} from '../lib/finance-bom-inventory.ts';
 
 const root=resolve('.deploy/finance-bom-v7');
-const assembly=process.argv.includes('--assemblies')||process.argv.includes('--flat-assemblies');
+const wide=process.argv.includes('--wide-assemblies');
+const assembly=wide||process.argv.includes('--assemblies')||process.argv.includes('--flat-assemblies');
 const shared=assembly||process.argv.includes('--shared');
 const index=process.env.BOM_REVIEW_RUN??join(root,assembly?'assemblies-run.json':shared?'shared-materials-run.json':'latest-run.json');
 const port=Number(process.env.PORT??(assembly?18769:shared?18768:18767));
@@ -31,21 +32,38 @@ if(process.argv.includes('--reuse')){
     store.saveTasks(project,template(project));
     const seed=finance.openSharedDraft(admin,project,{requestKey:'bom-seed',reason:'Seed BOM acceptance Case',snapshot:assembly?flatAssemblyFixture():bomScenario()},context);
     finance.freeze(admin,project,seed.id,{requestKey:'bom-approve',reason:'Approve fixture baseline',revision:seed.revision,stateRevision:0},context);
-    const draft=finance.openSharedDraft(admin,project,{requestKey:'bom-open',reason:'Open acceptance draft'},context);
+    let baseline=seed.id;
+    let draft=finance.openSharedDraft(admin,project,{requestKey:'bom-open',reason:'Open acceptance draft'},context);
     if(shared){
       const s=finance.get(admin,project,draft.id).snapshot,body={requestKey:'bom-shared-migration',reason:'Migrate isolated acceptance draft',
         revision:draft.revision,effectivePeriod:{from:'year-1',to:'year-1'},changeSet:[{collection:'bomMigrate',review:inventoryBom(s).review}]};
       const preview=finance.preview(admin,project,draft.id,body,true);
       finance.save(admin,project,draft.id,{...body,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion},context);
     }
-    if(process.argv.includes('--assemblies')){
+    if(wide||process.argv.includes('--assemblies')){
       const v=finance.get(admin,project,draft.id);
       const body={requestKey:'seed-assemblies',reason:'Shared bracket batch and both product bindings',revision:v.revision,
         effectivePeriod:{from:'year-1',to:'year-1'},changeSet:makeCommands(v.snapshot)};
       const preview=finance.preview(admin,project,draft.id,body,true);
       finance.save(admin,project,draft.id,{...body,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion},context);
     }
-    run={data,project,baseline:seed.id,draft:draft.id,credentials,port};
+    if(wide){
+      const v=finance.get(admin,project,draft.id),screws=v.snapshot.materialBom!.assembly!.positions.find(p=>p.key==='inner-screws')!;
+      const changeSet=Array.from({length:40},(_,i)=>{
+        const key=i?'repeated-'+i:screws.key;
+        return assemblyCommand('position',key,{...screws,key,slot:'S'+i,quantity:'7.5'});
+      });
+      const body={requestKey:'wide-positions',reason:'Repeated screw position fixture',revision:v.revision,effectivePeriod:{from:'year-1',to:'year-1'},changeSet};
+      const preview=finance.preview(admin,project,draft.id,body,true);
+      finance.save(admin,project,draft.id,{...body,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion},context);
+    }
+    if(process.argv.includes('--assemblies')&&!wide){
+      const version=finance.get(admin,project,draft.id);
+      finance.freeze(admin,project,draft.id,{requestKey:'approve-shared-bracket',reason:'Approve both products at CNY 1150',revision:version.revision,
+        stateRevision:finance.project(admin,project).stateRevision},context);
+      baseline=draft.id;draft=finance.openSharedDraft(admin,project,{requestKey:'open-bracket-review',reason:'Review scope changes against shared bracket baseline'},context);
+    }
+    run={data,project,baseline,draft:draft.id,credentials,port};
     writeFileSync(credentials,JSON.stringify({id:'admin',password},null,2)+'\n');
     writeFileSync(index,JSON.stringify(run,null,2)+'\n');
   }finally{store.db.close();}

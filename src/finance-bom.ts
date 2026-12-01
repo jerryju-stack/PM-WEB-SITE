@@ -1,4 +1,4 @@
-import {assemblyEditor,assemblyCommand,type AssemblyCommand} from '/finance-assembly-editor.js';
+import {assemblyEditor,assemblyCommand,mountAssemblyTree,type AssemblyCommand} from '/finance-assembly-editor.js';
 import {commercialSaveWait,deliverFinanceSave,numberField} from '/finance-commercial-entry.js';
 import type {CommercialRefresh,CommercialRequest,FinanceSave,Preview} from '/finance-commercial-entry.js';
 import {candidateValue,inputDecimal} from '/finance-impact.js';
@@ -88,7 +88,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
   const params=new URLSearchParams(location.search);
   let byMaterial=params.get('groupBy')==='material',migration=false;
   const usages:UsageAdd[]=[],assemblies:AssemblyCommand[]=[];
-  let positionFocus:string|null=params.get('bomPosition'),pathPage=0,materialFocus='';
+  let positionFocus:string|null=params.get('bomPosition'),pathPage=0,reviewPage=0,materialFocus='';
   const selections=new Map<string,Reselect>();
   const childQuotes=new Map<string,Update>();
   const supplied=new Map<string,Supply>();
@@ -325,6 +325,31 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
         .map(asset=>option(asset.key,asset.key+' · '+asset.label,'')).join('')+'</select></label></div>'+
       '<div class="fin-actions"><button class="primary" type="submit">Stage BOM line</button>'+button('Cancel','fin-bom-cancel-add')+'</div></form>';
   }
+  function assemblyPathChanges(before:Data,after:Data){
+    type Path={root:string;product:string;market:string|null;period:string;slots:string[];material:string|null;mode:string;child:string|null;
+      engineering:string|null;procurement:string|null;quote:string|null;issue:string|null;subtotal:string|null};
+    const index=(view:Data)=>{
+      const paths:Path[]=view.expansion?.paths??view.lines.flatMap(l=>l.usage.map(u=>({root:l.quantity?.key??l.id,product:l.product,
+        market:u.market,period:l.period,slots:[],material:l.material,mode:'buy',child:null,engineering:u.demand,procurement:u.demand,
+        quote:view.quoteHistory.find(q=>q.selection===l.sharedQuote?.key)?.active??null,issue:l.costIssue,
+        subtotal:l.cost!==null&&u.volume!==null?Decimal.from(l.cost).mul(Decimal.from(u.volume)).text(view.scale):null})));
+      return new Map(paths.map(p=>[JSON.stringify([p.product,p.market,p.period,p.root,...p.slots]),p]));
+    };
+    const prior=index(before),next=index(after);
+    const changed=[...new Set([...prior.keys(),...next.keys()])].map(k=>({old:prior.get(k),current:next.get(k)})).filter(({old,current})=>
+      !old||!current||old.material!==current.material||old.mode!==current.mode||old.child!==current.child||old.engineering!==current.engineering||
+      old.procurement!==current.procurement||old.quote!==current.quote||old.subtotal!==current.subtotal||old.issue!==current.issue);
+    const label=(p:Path|undefined)=>p?[p.mode,p.engineering??'—',p.procurement??'—',money(p.subtotal)].join(' / '):'—';
+    const lines=new Map([...before.lines,...after.lines].map(l=>[l.quantity?.key,l.part]));
+    const start=reviewPage*25;
+    return changed.length?table('Changed assembly paths',['Scope','Assembly position','Saved · mode / engineering / purchase / subtotal',
+      'Candidate · mode / engineering / purchase / subtotal'],changed.slice(start,start+25).map(({old,current})=>{
+        const p=(current??old)!;
+        return '<tr>'+td([nameProduct(p.product),nameMarket(p.market),namePeriod(p.period)].join(' / '))+
+          td([lines.get(p.root)??p.root,...p.slots].join(' → '))+td(label(old))+td(label(current))+'</tr>';
+      }).join(''))+(changed.length>25?'<div class="fin-actions">'+button('Previous changes','fin-review-prev','small-btn',reviewPage===0)+
+        html((start+1)+'–'+Math.min(start+25,changed.length)+' / '+changed.length)+button('Next changes','fin-review-next','small-btn',start+25>=changed.length)+'</div>':''):'';
+  }
   function reviewPanel(){
     if(!review||!preview?.bom)return '';
     const comparison=preview.bom,after=comparison.after;
@@ -350,6 +375,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
         const saved=comparison.before.scopeCosts.find(p=>p.product===c.product&&p.market===c.market&&p.period===c.period);
         return '<tr>'+td(nameProduct(c.product))+td(nameMarket(c.market))+td(namePeriod(c.period))+td(c.volume)+td(money(saved?.direct??null))+td(money(c.direct))+'</tr>';
       }).join('')):'')+
+      (after.expansion?assemblyPathChanges(comparison.before,after):'')+
       (after.expansion?table('Candidate material quantities',['Material','Engineering','Purchasing','Purchase spend','Direct material spend'],after.expansion.materials.map(m=>
         '<tr>'+td(m.part)+td(m.demand)+td(m.procurement)+td(money(m.purchase))+td(money(m.direct))+'</tr>').join('')):'')+
       (lineChanges.length?table('BOM line costs',['Line','Product / period','Saved Direct BOM Cost','Candidate Direct BOM Cost'],lineChanges.map(line=>
@@ -403,7 +429,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
         '<span id="fin-bom-staged" class="fin-muted"></span></div>':'')+
       '<p id="fin-bom-status" class="fin-muted" role="status"></p>'+(stale?button('Reload latest draft','fin-bom-latest'):'')+
       newForm()+reviewPanel()+(review?'':partRows())+
-      (!review&&data.expansion?'<details class="fin-bom-pinned" id="fin-assembly-paths"><summary>Assembly paths</summary>'+assemblyPaths(null)+'</details>':'')+
+      (!review&&data.expansion?'<details class="fin-bom-pinned" id="fin-assembly-tree"><summary>Assembly tree and cost subtotals</summary><ul></ul></details><details class="fin-bom-pinned" id="fin-assembly-paths"><summary>Assembly paths</summary>'+assemblyPaths(null)+'</details>':'')+
       '<details class="fin-bom-pinned" id="fin-bom-annual"><summary>Annual direct material cost and volume</summary>'+
       (annual.length?table('Annual direct material cost',['Period','Forecast volume','Direct material / piece','Material spend','Forecast sales'],
         annual.map(year=>'<tr><th scope="row">'+html(namePeriod(year.key))+'</th>'+td(num(year.pieces))+td(money(year.piece))+td(money(year.direct))+td(money(year.sales))+'</tr>').join('')):
@@ -413,6 +439,8 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
       (legacy?' · '+financeUrl(legacy,'Archived market BOMs and source totals')+' · '+financeUrl(sourceLink('',{bomView:'annual',product}),'Archived annual material cost'):'')+
       '</p></details></section>');
     for(const id of expanded){const disclosure=view.querySelector<HTMLDetailsElement>('#'+id);if(disclosure)disclosure.open=true;}
+    const tree=view.querySelector<HTMLDetailsElement>('#fin-assembly-tree');
+    if(tree)mountAssemblyTree(tree,data,product,market,period);
     notices();
   }
   function abandonForm(){
@@ -460,7 +488,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     }
     preview=result.result as Preview;
     if(!preview.bom){problem='The BOM preview is unavailable.';render();return;}
-    approved=payload;review=true;adding=false;notice='Preview · Unsaved';
+    approved=payload;reviewPage=0;review=true;adding=false;notice='Preview · Unsaved';
     if(preview.saveBlocked)problem='Calculation checks blocked this save. '+preview.errors.filter(error=>error.phase==='candidate'&&
       !preview!.errors.some(old=>old.phase==='before'&&old.outputId===error.outputId&&old.code===error.code)).slice(0,3).map(error=>error.message).join(' ');
     render();view.querySelector<HTMLElement>('#fin-bom-review')?.focus();
@@ -523,6 +551,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     const target=(event.target as HTMLElement).closest<HTMLButtonElement>('button');
     if(!target)return;
     if(target.dataset.materialPaths){materialFocus=target.dataset.materialPaths;byMaterial=true;pathPage=0;render();trackedScope();return;}
+    if(target.id==='fin-review-prev'||target.id==='fin-review-next'){reviewPage+=target.id==='fin-review-next'?1:-1;render();return;}
     if(target.id==='fin-path-prev'||target.id==='fin-path-next'){pathPage=Math.max(0,pathPage+(target.id==='fin-path-next'?1:-1));render();return;}
     if(target.dataset.pathIndex!==undefined&&data.expansion){
       const p=data.expansion.paths[Number(target.dataset.pathIndex)],line=data.lines.find(l=>l.quantity?.key===p.root);

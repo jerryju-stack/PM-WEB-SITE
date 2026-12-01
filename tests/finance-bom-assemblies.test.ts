@@ -11,6 +11,7 @@ import {policy} from '../lib/policy.ts';
 import {makeCommands,range} from './fixtures/finance-assemblies.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {assemblyExpansion} from '../lib/finance-assembly-expansion.ts';
 import {calculateFinance} from '../lib/finance-calculation.ts';
 import {bomWorkspace} from '../lib/finance-bom-workspace.ts';
 import {addBusinessRecord} from '../lib/finance-business.ts';
@@ -55,6 +56,19 @@ test('B4 · shared price, shared revision and scoped derivative revalue independ
   assert.equal(measure(apply(derived,edit(derived,'bracket-r2')),made).metrics.delta,'104.00');
   assert.equal(measure(made).metrics.direct,'1150.00');
 });
+test('B4/B5 · Case FX and pricing basis apply only to purchased positions',()=>{
+  const s=mixedFixture(),sel=keys(s).sel,q=s.materialBom!.quotes.find(q=>q.key===sel.quote)!;
+  q.currency='EUR';q.baseQuantity='1000';q.amount=bomFixed('62.50');q.priceUnit='thousand pieces';
+  assert.deepEqual(numbers(s),['1250','1100','200','50','1150.00','1177.00']);
+  const current=structuredClone(s),fx=current.inputs.find(i=>i.metricKey==='fx_to_base'&&i.unit==='CNY/EUR')!;
+  fx.value=bomFixed('10');
+  const v=measure(current,s);
+  assert.equal(v.metrics.direct,'1314.50');assert.equal(v.metrics.delta,'0.00');
+  assert.equal(Number(calculateFinance(current).products.ec20.periodic[1].unit_material.value),5.39);
+  current.inputs=current.inputs.filter(i=>i!==fx);
+  assert.equal(measure(current).metrics.direct,null);
+  assert.ok(measure(current).expansion!.paths.some(p=>p.issue==='Missing quote FX'));
+});
 test('B5 · exact market binding overrides common binding once per forecast',()=>{
   const s=madeFixture(),k=keys(s);
   s.markets.push({key:'na',label:'North America',metadata:{productKey:'fdm20'}});
@@ -71,6 +85,7 @@ test('B6 · path-local cycles, invalid references, missing unit and quote with k
   const s=madeFixture(),k=keys(s),a=s.materialBom!.assembly!;
   const cycle=assembly('position','loop',{owner:'bracket-r1',material:k.bracket,quantity:'1',unit:'pieces',mode:'buy',child:'bracket-r1'});
   assert.throws(()=>apply(s,cycle),/cycle.*bracket-r1\/loop/i);
+  assert.throws(()=>apply(s,assembly('retire','bracket-r1')),/child revision/);
   assert.throws(()=>apply(s,assembly('removeRevision','bracket-r1')),/child revision/);
   const bad=structuredClone(s);bad.materialBom!.assembly!.revisions[0].base='0';assert.throws(()=>financeSnapshot(bad),/base yield/);
   const p=a.positions.find(p=>p.key==='inner-screws')!;
@@ -131,7 +146,13 @@ test('B7 · protected draft round trip, rollback, retries, version comparison an
     service.freeze(actor,'p',id,{...cmd(),revision:made.revision,stateRevision:1},ctx);
     assert.throws(()=>db.prepare('DELETE FROM finance_bom_positions WHERE version_id=?').run(id),/Read-only/);
     const next=service.openSharedDraft(actor,'p',cmd(),ctx);
-    assert.equal(measure(service.get(actor,'p',next.id).snapshot).metrics.direct,'1150.00');
+    const nextDraft=service.get(actor,'p',next.id),derive=assembly('derive','bracket-local',{usage:keys(nextDraft.snapshot).fdm});
+    const local={...cmd(),revision:nextDraft.revision,effectivePeriod:range,changeSet:[derive,edit(apply(nextDraft.snapshot,derive),'bracket-local')]};
+    const preview=service.preview(actor,'p',next.id,local,true);
+    assert.equal(preview.bom!.before.metrics.direct,'1150.00');assert.equal(preview.bom!.after.metrics.direct,'1254.00');
+    service.save(actor,'p',next.id,{...local,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion},ctx);
+    assert.equal(measure(get().snapshot).metrics.direct,'1150.00');
+    assert.equal(measure(service.get(actor,'p',next.id).snapshot,get().snapshot).metrics.delta,'104.00');
     assert.equal(financeDigest(service.get(actor,'p',legacy.id).snapshot),priorHash);
     digest=financeDigest(get().snapshot);verifyFinanceEvidence(db);
   }finally{db.close();}
@@ -144,14 +165,19 @@ test('B7 · protected draft round trip, rollback, retries, version comparison an
 test('B2/B6/B8 · four-tier diamond, fractional usage and 40 repeated positions',t=>{
   const s=madeFixture(),a=s.materialBom!.assembly!,base=a.revisions[0],k=keys(s);
   // Different positions can use the same physical material and the same child revision.
-  for(const name of ['middle','bottom'])a.revisions.push({...base,key:name,definition:name,base:'1'});
+  for(const name of ['middle','bottom']){
+    s.materialBom!.materials.push({...s.materialBom!.materials[0],key:name,part:name,unit:'pieces'});
+    a.revisions.push({...base,key:name,definition:name,material:name,base:'1'});
+  }
   const sample=a.positions.find(p=>p.key==='inner-screws')!;
   a.positions=a.positions.filter(p=>p!==sample);
   for(const [owner,child,quantity,count] of [['bracket-r1','middle','50',2],['middle','bottom','0.5',2],['bottom',null,'0.075',40]] as const){
-    for(let i=0;i<count;i++)a.positions.push({...sample,key:owner+'-'+i,slot:'P'+i,owner,child,material:child?k.bracket:k.screw,
+    for(let i=0;i<count;i++)a.positions.push({...sample,key:owner+'-'+i,slot:'P'+i,owner,child,material:child??k.screw,
       mode:child?'make':'buy',quantity});
   }
-  const start=performance.now(),v=measure(s),elapsed=performance.now()-start;
+  const start=performance.now(),expand=assemblyExpansion(s)!;
+  const paths=['fdm20','ec20'].flatMap(product=>expand(product,'eu',period).paths),elapsed=performance.now()-start;
+  const v=measure(s);assert.equal(paths.length,338);
   assert.equal(v.metrics.direct,'1150.00');
   assert.equal(v.expansion!.materials.find(m=>m.part==='SCREW')!.procurement,'1250');
   assert.equal(v.expansion!.paths.length,338);

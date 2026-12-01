@@ -11,7 +11,7 @@ export function assemblyView(model:MaterialBom,scopes:AssemblyScope[],scale:numb
     product,market,period,root:p.root,position:p.position,slots:p.slots,material:p.material,mode:p.mode,child:p.child,
     source:p.source,selection:p.selection,quote:p.quote,issue:p.issue,charged:p.purchased,
     engineering:times(p.quantity,volume),procurement:p.purchased?times(p.quantity,volume):ZERO,
-    purchase:times(p.purchase,volume),direct:times(p.direct,volume),parent:times(p.parentQuantity,volume),perPiece:p.direct
+    purchase:times(p.purchase,volume),direct:times(p.direct,volume),parent:times(p.parentQuantity,volume),subtotal:times(p.subtree,volume),perPiece:p.direct
   })));
   const grouped=new Map<string,typeof paths>();
   for(const p of paths){const list=grouped.get(p.material)??[];list.push(p);grouped.set(p.material,list);}
@@ -25,5 +25,5 @@ export function assemblyView(model:MaterialBom,scopes:AssemblyScope[],scale:numb
   });
   const purchase=paths.map(p=>p.purchase);
   return {materials,purchase:complete(purchase)?.text(scale)??null,paths:paths.map(p=>({...p,engineering:number(p.engineering),procurement:number(p.procurement),
-    parent:number(p.parent),purchase:p.purchase?.text(scale)??null,direct:p.direct?.text(scale)??null,perPiece:number(p.perPiece)}))};
+    parent:number(p.parent),purchase:p.purchase?.text(scale)??null,direct:p.direct?.text(scale)??null,subtotal:p.subtotal?.text(scale)??null,perPiece:number(p.perPiece)}))};
 }
