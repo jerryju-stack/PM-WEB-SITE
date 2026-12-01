@@ -1,3 +1,4 @@
+import {assemblyExpansion} from './finance-assembly-expansion.ts';
 import type {CalculationReport,InputEvidence} from './finance-calculation-types.ts';
 import type {FinanceInput,FinanceEvent,FinanceSnapshot,FinanceSource} from './finance-contracts.ts';
 import type {CapitalRecord} from './finance-capital.ts';
@@ -183,12 +184,35 @@ export function comparisonSources(before:FinanceSnapshot,after:FinanceSnapshot,l
   }
   const viewScope=scope;
   const keys=(a:Map<string,unknown>,z:Map<string,unknown>)=>[...new Set([...a.keys(),...z.keys()])].sort();
+  function assemblyFields(s:FinanceSnapshot){
+    const expand=assemblyExpansion(s),roots=new Map<string,Record<string,unknown>>();
+    if(!expand)return roots;
+    const visited=new Set<string>();
+    for(const u of s.materialBom!.usages){
+      const markets=u.market?[u.market]:s.markets.filter(m=>!m.metadata.productKey||m.metadata.productKey===u.product).map(m=>m.key);
+      for(const market of markets.length?markets:[null]){
+        const scope=JSON.stringify([u.product,market,u.period]);
+        if(visited.has(scope))continue;
+        visited.add(scope);
+        for(const p of expand(u.product,market,u.period).paths){
+          const fields=roots.get(p.root)??{};
+          fields[JSON.stringify([market,...p.slots])]={revision:p.child,mode:p.mode,material:p.material,quantity:p.quantity?.exact(),
+            purchase:p.purchased,selectedQuote:p.selection,quoteRevision:p.quote,direct:p.direct?.exact(),issue:p.issue};
+          roots.set(p.root,fields);
+        }
+      }
+    }
+    return roots;
+  }
+  const beforeAssembly=assemblyFields(before),afterAssembly=assemblyFields(after);
   const mappedSources=new Set<string>();
   for(const key of keys(a.inputs,z.inputs)){
     const old=a.inputs.get(key),next=z.inputs.get(key);
     if(old)mappedSources.add(old.sourceKey);
     if(next)mappedSources.add(next.sourceKey);
-    compare('input',key,inputFields(old,a.sources.get(old?.sourceKey??'')),inputFields(next,z.sources.get(next?.sourceKey??'')));
+    const prior=inputFields(old,a.sources.get(old?.sourceKey??'')),current=inputFields(next,z.sources.get(next?.sourceKey??''));
+    compare('input',key,beforeAssembly.has(key)?{...prior,assembly:beforeAssembly.get(key)}:prior,
+      afterAssembly.has(key)?{...current,assembly:afterAssembly.get(key)}:current);
   }
   for(const key of keys(a.events,z.events)){
     const old=a.events.get(key),next=z.events.get(key);

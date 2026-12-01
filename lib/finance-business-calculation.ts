@@ -1,3 +1,4 @@
+import {assemblyExpansion} from './finance-assembly-expansion.ts';
 import type {CalculationBuilder,CalculationOutput,Value} from './finance-calculation-types.ts';
 import {archived,businessGroups,businessInputs,businessPart,businessSlug,businessValue,isBusiness} from './finance-business.ts';
 import type {BusinessField,BusinessInput} from './finance-business.ts';
@@ -18,6 +19,7 @@ const weight=(values:Decimal[])=>{
 export function createBusinessCalculation(builder:CalculationBuilder) {
   const snapshot=builder.snapshot,isArchive=archived(snapshot),stored=snapshot.inputs.filter(isBusiness);
   if(!stored.length&&!isArchive)return null;
+  const expand=assemblyExpansion(snapshot,builder.fxReference);
   const persisted=new Set(stored.map(row=>row.key));
   const sharedDemands=new Map(snapshot.inputs.filter(row=>row.metricKey===sharedDemandMetric).map(row=>[row.key,row]));
   const closedYears=new Set(snapshot.periods.filter(p=>p.metadata.salesForecastClosed===true).map(p=>p.key));
@@ -109,7 +111,7 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
     const materialChanges=changed.some(row=>row.module==='bom');
     const parts=new Map<string|null,Value[]>();
     for(const [group,rows] of groups) {
-      if(rows[0].module!=='bom'||isArchive&&!rows.some(row=>persisted.has(row.key)))continue;
+      if(expand||rows[0].module!=='bom'||isArchive&&!rows.some(row=>persisted.has(row.key)))continue;
       const part=businessPart(builder,period,group,rows,base);
       if(!part)continue;
       const market=rows[0].marketKey;
@@ -126,7 +128,25 @@ export function createBusinessCalculation(builder:CalculationBuilder) {
       const list=parts.get(market)??[];list.push(contribution);parts.set(market,list);
     }
     let material:Value|null=null;
-    if(isArchive&&raw&&(materialChanges||volumeChanged)){
+    if(expand&&available.some(row=>row.module==='bom')){
+      const fallback=snapshot.markets.filter(m=>!m.metadata.productKey||m.metadata.productKey===product);
+      const scopes=quotes.length?quotes:[{market:fallback.length===1?fallback[0].key:null,volume:null}];
+      const weighted:Value[]=[];
+      for(const {market,volume} of scopes){
+        const result=expand(product,market,period);
+        const charges=result.paths.filter(p=>p.purchased||p.costIssue).map((p,index)=>{
+          const id=JSON.stringify(['assembly',product,market,period,p.root,index]);
+          return builder.input({id,inputKey:p.root,sourceKey:p.source,role:[...p.slots,p.quote??p.costIssue??p.material].join(' / '),
+            unit:base+'/piece',currency:base,periods:[period],value:p.direct?.text()??null,status:p.direct?'ok':'missing_input'},p.direct);
+        });
+        const value=builder.make('assembly:'+JSON.stringify([product,market,period]),'assembly_material',
+          volume?.q?.n===0n?ZERO:result.direct,volume?.q?.n===0n?[]:charges,{...moneyUnit,periods:[period],productScope:[product],
+          formula:'Sum of charged BOM positions per finished piece',details:{issues:result.paths.filter(p=>p.costIssue).map(p=>[p.root,...p.slots,p.costIssue])}});
+        parts.set(market,[value]);
+        if(volume)weighted.push(volume,value);
+      }
+      material=define('unit_material',weighted.length?weighted:[...parts.values()].flat(),weighted.length?weight:sum,moneyUnit);
+    }else if(isArchive&&raw&&(materialChanges||volumeChanged)){
       const marketRates:Value[]=[];
       for(const {volume,market,slot} of quotes) {
         const effects=parts.get(market)??[];

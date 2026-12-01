@@ -19,8 +19,9 @@ import {BUDGET_VERSION,hasBudgetExecution} from './finance-budget.ts';
 import {calculateBudgetExecution} from './finance-budget-calculation.ts';
 
 const FX_CALCULATION_VERSION='P15.1';
-const calculationVersions=[FINANCE_CALCULATION_VERSION,BUSINESS_VERSION,OPERATIONS_VERSION,DEVELOPMENT_VERSION,CAPITAL_VERSION,BUDGET_VERSION,FX_CALCULATION_VERSION];
-export const financeCalculationVersion=(s:FinanceSnapshot)=>s.policy.fx?FX_CALCULATION_VERSION:hasBudgetExecution(s)?BUDGET_VERSION:hasCapitalModel(s)?CAPITAL_VERSION:hasDevelopmentModel(s)?DEVELOPMENT_VERSION:
+const ASSEMBLY_VERSION='BOM-3.1';
+const calculationVersions=[ASSEMBLY_VERSION,FINANCE_CALCULATION_VERSION,BUSINESS_VERSION,OPERATIONS_VERSION,DEVELOPMENT_VERSION,CAPITAL_VERSION,BUDGET_VERSION,FX_CALCULATION_VERSION];
+export const financeCalculationVersion=(s:FinanceSnapshot)=>s.materialBom?.assembly?ASSEMBLY_VERSION:s.policy.fx?FX_CALCULATION_VERSION:hasBudgetExecution(s)?BUDGET_VERSION:hasCapitalModel(s)?CAPITAL_VERSION:hasDevelopmentModel(s)?DEVELOPMENT_VERSION:
   hasOperationsModel(s)?OPERATIONS_VERSION:hasBusinessModel(s)?BUSINESS_VERSION:FINANCE_CALCULATION_VERSION;
 
 function websiteCalculation(b:CalculationBuilder) {
@@ -161,7 +162,7 @@ export function calculateFinance(raw:FinanceSnapshot,bridge?:FinanceBridgeInputs
   if(!['not_implemented',...calculationVersions].includes(s.calculationVersion))throw Object.assign(new Error('Unsupported stored finance calculation version; an explicit version migration is required.'),{status:409});
   if(s.policy.fx||s.calculationVersion===FX_CALCULATION_VERSION||hasBudgetExecution(s)||hasCapitalModel(s)||hasDevelopmentModel(s)||hasOperationsModel(s)||hasBusinessModel(s))
     s.calculationVersion=financeCalculationVersion(s);
-  if(fxReference?.policy.fx)s.calculationVersion=FX_CALCULATION_VERSION;
+  if(fxReference?.policy.fx&&!s.materialBom?.assembly)s.calculationVersion=FX_CALCULATION_VERSION;
   if(periods.length>201||periods.some((p,i)=>p.metadata.ordinal!==i))throw Object.assign(new Error('Finance calculation requires contiguous annual periods beginning at Year 0.'),{status:400});
   const isCqa=s.policy.rules.importFormat==='cqa-import-P05.1';
   if(isCqa&&!['CNY','USD'].includes(s.currency))throw Object.assign(new Error('CQA calculation supports the approved CNY and USD reporting currencies.'),{status:400});

@@ -294,8 +294,8 @@ export function financeService(store:Store) {
       (hasBusinessModel(candidate)?newBusinessErrors(before,after).find(issue=>!allowCommercialGaps||
         issue.message==='Error: Landed unit cost cannot be negative.'):undefined);
   }
-  const commercialGaps=(raw:unknown)=>Array.isArray(raw)&&raw.some(change=>change?.collection==='commercialYear'||change?.collection==='commercialScope'||
-    change?.collection==='commercial'&&change.forecastInput===true);
+  const draftGaps=(raw:unknown)=>Array.isArray(raw)&&(raw.every(change=>change?.collection==='bomAssembly')||raw.some(change=>change?.collection==='commercialYear'||change?.collection==='commercialScope'||
+    change?.collection==='commercial'&&change.forecastInput===true));
   function revision(v:any,expected:any) {
     if(v.revision!==financeRevision(expected))invalid('Finance revision conflict; reload before retrying',409);
   }
@@ -489,7 +489,7 @@ export function financeService(store:Store) {
           if((manufacturing||body.changeSet.some((c:any)=>c.collection==='bomMigrate'))&&financeDigest({...s,calculationVersion:before.calculationVersion})===financeDigest(before))
             return {ok:true,id,projectId:p,revision:v.revision,status:v.status,changeSetId:null,
               snapshotSha256:financeDigest(before),calculationSha256:financeDigest(calculation),calculationVersion:s.calculationVersion,...state(p)};
-          const problem=action?null:blockedCalculation(calculateFinance(before),calculation,s,commercialGaps(body.changeSet));
+          const problem=action?null:blockedCalculation(calculateFinance(before),calculation,s,draftGaps(body.changeSet));
           if(problem)invalid('The candidate makes a calculation incomplete: '+problem.message);
           calculationSha256=financeDigest(calculation);
         }
@@ -575,7 +575,7 @@ export function financeService(store:Store) {
       })():null;
       return {projectId:p,versionId:id,revision:v.revision,requestKey:body.requestKey,clientSequence:body.clientSequence??0,
         candidateSha256:financeDigest(candidate),calculationSha256:financeDigest(candidateCalculation),calculationVersion:candidateCalculation.calculationVersion,
-        saveBlocked:!action&&!!blockedCalculation(beforeCalculation,candidateCalculation,candidate,commercialGaps(body.changeSet)),
+        saveBlocked:!action&&!!blockedCalculation(beforeCalculation,candidateCalculation,candidate,draftGaps(body.changeSet)),
         effectivePeriod:prepared?.effectivePeriod??null,changes,calculationStatus:'calculated',persisted:false,before:beforeCalculation,candidate:candidateCalculation,
         ...impact,...(receivableImpact?{receivableImpact}:{}),...(commercial?{commercial}:{}),...(bom?{bom}:{}),operations,affectedYears:candidate.periods.filter(period=>impact.affectedPeriods.includes(period.key)).map(period=>({periodKey:period.key,label:period.label,ordinal:period.metadata.ordinal,calendarYear:period.metadata.calendarYear??null}))};
     });

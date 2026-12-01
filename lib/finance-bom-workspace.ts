@@ -1,3 +1,5 @@
+import {assemblyExpansion} from './finance-assembly-expansion.ts';
+import {assemblyView,type AssemblyScope} from './finance-assembly-workspace.ts';
 import {archived,businessFx,businessInputs,businessSlug,landedPartCost,makeBusinessInput,validateBusinessChange} from './finance-business.ts';
 import type {BusinessField,BusinessInput} from './finance-business.ts';
 import type {CalculationOutput,CalculationReport} from './finance-calculation-types.ts';
@@ -146,6 +148,8 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
   };
   const reportPeriod=new Map(report.periods.map((key,index)=>[key,index]));
   const plannedScopes=new Set(rows.filter(row=>row.module==='commercial').map(row=>JSON.stringify([row.productKey,row.periodKey])));
+  const expand=assemblyExpansion(snapshot,basis),expandPrior=baseline&&assemblyExpansion(baseline,basis);
+  const assemblyScopes:AssemblyScope[]=[];
   const productResults=products.map(product=>{
     const years=periods.flatMap(period=>{
       const forecast=report.products[product.key]?.periodic[reportPeriod.get(period.key)??-1];
@@ -165,9 +169,15 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
           demand:amount(volume?.n===0n?ZERO:volume&&item.qty?volume.mul(item.qty):null)});
         if(volume===null)issues.add('Missing forecast volume');
         if(volume?.n&&!items.length)issues.add('Forecast scope has no itemized BOM');
-        if(volume?.n)for(const item of items)if(item.costIssue)issues.add(item.costIssue);
-        return {direct:material(items,volume),known:material(items,volume,true)??ZERO,
-          prior:material(applicable(priorScopes,product.key,market,period.key),volume)};
+        const result=expand?.(product.key,market,period.key),priorResult=expandPrior?.(product.key,market,period.key);
+        if(result){
+          assemblyScopes.push({product:product.key,market,period:period.key,volume,result});
+          if(volume?.n)for(const path of result.paths)if(path.costIssue)issues.add(path.costIssue);
+        }
+        const spend=(cost:Decimal|null)=>volume?.n===0n?ZERO:cost&&volume?cost.mul(volume):null;
+        if(!result&&volume?.n)for(const item of items)if(item.costIssue)issues.add(item.costIssue);
+        return {direct:result?spend(result.direct):material(items,volume),known:(result?spend(result.known):material(items,volume,true))??ZERO,
+          prior:priorResult?spend(priorResult.direct):material(applicable(priorScopes,product.key,market,period.key),volume)};
       });
       return [{key:period.key,pieces,sales:sales??(pieces?.n===0n?ZERO:null),direct:total(costs.map(row=>row.direct)),
         known:sum(costs.map(row=>row.known)),prior:total(costs.map(row=>row.prior))}];
@@ -248,7 +258,13 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
   });
   const quoteHistory=model?.selections.map(s=>({selection:s.key,active:s.quote,revisions:model.quotes.filter(q=>q.material===s.material&&q.condition===s.condition&&q.period===s.period)
     .map(q=>({key:q.key,revision:q.revision,currency:q.currency,amount:q.amount,basis:q.basis,unit:q.priceUnit}))}))??[];
-  return {currency,scale,periods,markets,rates,materials,quoteHistory,shared:!!model,
+  const expansion=expand&&model?assemblyView(model,assemblyScopes,scale):null;
+  const byUsage=new Map(items.map(item=>[item.quantity?.key,item.id]));
+  const assemblyMaterials=expansion?.materials.map(m=>({...m,lines:m.roots.flatMap(root=>byUsage.has(root)?[byUsage.get(root)!]:[])}));
+  return {currency,scale,periods,markets,rates,materials:assemblyMaterials??materials,quoteHistory,shared:!!model,
+    structure:model?{revisions:model.assembly?.revisions??[],positions:model.assembly?.positions??[],bindings:model.assembly?.bindings??[],
+      catalog:model.materials.map(m=>({key:m.key,part:m.part??m.key,unit:m.unit})),
+      selections:model.selections.map(sel=>({...sel,amount:revisions.get(sel.quote)!.amount,currency:revisions.get(sel.quote)!.currency}))}:null,expansion,
     migrationFingerprint:!model&&!archived(snapshot)?bomFingerprint(snapshot):null,
     metrics:{piece:money(ratio(direct,pieces)),tooling:toolingIssues.size?null:money(knownTooling),ratio:percent(direct,sales),
       delta:money(baseline&&pieces&&direct&&before?direct.sub(before):null),direct:money(direct),sales:money(sales),pieces:amount(pieces),
