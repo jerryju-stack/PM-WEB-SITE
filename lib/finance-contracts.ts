@@ -1,4 +1,6 @@
 import {invalid} from './contracts.ts';
+import {validateMaterialBom} from './finance-bom-model.ts';
+import type {MaterialBom} from './finance-bom-model.ts';
 import {financeEditCapabilities} from './finance-schema.ts';
 import {readFxSnapshot} from './finance-fx.ts';
 import type {FinanceFxSnapshot} from './finance-fx.ts';
@@ -27,7 +29,7 @@ export type FinanceSnapshot={
   dictionaryVersion:string;calculationVersion:string;
   policy:{currencyScales:Record<string,number>;cashFlowOriginPeriod:string;rounding:'half_away_from_zero';rules:Record<string,unknown>;fx?:FinanceFxSnapshot};
   products:Dimension[];markets:Dimension[];lines:Dimension[];periods:Dimension[];sources:FinanceSource[];
-  inputs:FinanceInput[];events:FinanceEvent[]
+  inputs:FinanceInput[];events:FinanceEvent[];materialBom?:MaterialBom
 };
 export const sharedDemandMetric='commercial.vehicle_demand';
 export type FinanceProjectState={approvedBaselineId:string|null;currentVersionId:string|null;stateRevision:number};
@@ -71,7 +73,7 @@ function scope(v:any) {
     periodKey:financeKey(v.periodKey),sourceKey:financeKey(v.sourceKey)};
 }
 export function financeSnapshot(value:unknown,limit=2000):FinanceSnapshot {
-  const v=obj(value,['name','currency','currencyScale','basis','asOf','dictionaryVersion','calculationVersion','policy','products','markets','lines','periods','sources','inputs','events']);
+  const v=obj(value,['name','currency','currencyScale','basis','asOf','dictionaryVersion','calculationVersion','policy','products','markets','lines','periods','sources','inputs','events','materialBom']);
   const p=obj(v.policy,['currencyScales','cashFlowOriginPeriod','rounding','rules','fx']),scales:Record<string,number>={};
   if(p.fx!==undefined&&p.rules?.importFormat==='cqa-import-P05.1')fail('CQA workbook versions retain their approved workbook FX basis');
   for(const [key,scale] of Object.entries(obj(p.currencyScales))) {
@@ -149,6 +151,7 @@ export function financeSnapshot(value:unknown,limit=2000):FinanceSnapshot {
     const seen=new Set<string>();let current:FinanceEvent|undefined=event;
     while(current) {if(seen.has(current.key))fail('cyclic event linkage');seen.add(current.key);current=current.relatedKey?byEvent.get(current.relatedKey):undefined;}
   }
+  if(v.materialBom!==undefined)result.materialBom=validateMaterialBom(result,structuredClone(v.materialBom));
   return result;
 }
 export function financeCommand(value:unknown,keys:string[]) {

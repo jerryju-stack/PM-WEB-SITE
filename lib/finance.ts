@@ -18,6 +18,7 @@ import {archived,businessFields,businessFx,businessInputs,hasBusinessModel,isBus
 import {commercialEntryWorkspace,commercialVersionChanges,commercialWorkspace,factoryCostWorkspace,materialCostSchedule} from './finance-commercial-workspace.ts';
 import {bomEvidenceFiles,bomReferences,sourceBomComponents} from './finance-bom-components.ts';
 import {bomWorkspace} from './finance-bom-workspace.ts';
+import {clearMaterialBom,readMaterialBom,writeMaterialBom} from './finance-bom-storage.ts';
 import {Decimal} from './finance-decimal.ts';
 import {isOperationsInput,isOperationsSource} from './finance-operations.ts';
 import {operationsOverview,operationsWorkspace} from './finance-operations-calculation.ts';
@@ -55,6 +56,7 @@ export function readFinanceSnapshot(db:DatabaseSync,projectId:string,id:string):
     const v=db.prepare('SELECT * FROM finance_versions WHERE project_id=? AND id=?').get(projectId,id) as any; if(!v)noAccess(); const rows=(table:string):any[]=>db.prepare('SELECT * FROM finance_'+table+' WHERE project_id=? AND version_id=? ORDER BY stable_key').all(projectId,id);
     const scope=(r:any)=>({key:r.stable_key,module:r.module,productKey:r.product_key,marketKey:r.market_key,lineKey:r.line_key,periodKey:r.period_key,sourceKey:r.source_key});
     return financeSnapshot({
+      ...(v.bom_fingerprint?{materialBom:readMaterialBom(db,projectId,id,v.bom_fingerprint)}:{}),
       name:v.name,currency:v.currency,currencyScale:Number(v.currency_scale),basis:v.basis,asOf:v.as_of,dictionaryVersion:v.dictionary_version,
       calculationVersion:v.calculation_version,policy:parse(v.policy_json),
       ...Object.fromEntries(dimensions.map(k=>[k,rows(k).map(r=>({key:r.stable_key,label:r.label,metadata:parse(r.metadata_json)}))])),
@@ -191,6 +193,7 @@ export function financeService(store:Store) {
     const keys=Object.keys(values);db.prepare('INSERT INTO finance_'+table+' ('+keys.join(',')+') VALUES ('+keys.map(()=>'?').join(',')+')').run(...Object.values(values));
   }
   function replaceContent(p:string,id:string,s:FinanceSnapshot) {
+    if(s.materialBom)clearMaterialBom(db,p,id);
     // Delete dependants first; the deferred event self-reference permits a complete atomic replacement.
     for(const table of ['events','inputs','sources',...dimensions])db.prepare('DELETE FROM finance_'+table+' WHERE project_id=? AND version_id=?').run(p,id);
     const base={project_id:p,version_id:id};
@@ -203,6 +206,7 @@ export function financeService(store:Store) {
       unit:r.unit,currency:r.currency,effective_from:r.effectiveFrom,effective_to:r.effectiveTo,conversion_json:canonicalFinance(r.conversion)});
     for(const r of s.events)insert('events',{...scoped(r),kind:r.kind,coefficient:r.amount.coefficient,scale:r.amount.scale,currency:r.currency,
       event_date:r.eventDate,related_key:r.relatedKey,evidence_key:r.evidenceKey});
+    if(s.materialBom)writeMaterialBom(db,p,id,s.materialBom);
   }
   function snapshotChanges<K extends 'inputs'|'events'|'sources'|typeof dimensions[number]>(
     before:FinanceSnapshot|null,after:FinanceSnapshot,collections:readonly K[]
@@ -221,7 +225,8 @@ export function financeService(store:Store) {
       item.metricKey==='p11.asset'&&manufacturingAsset(item.conversion.capital)?'operations':item.module);
     for(const module of modules)authorize(live,p,financeEditCapabilities[module]);
     if(changes.some(change=>[change.before,change.after].some(row=>row?.metricKey==='p09.rate')))authorize(live,p,'financeApprove');
-    const head=(s:FinanceSnapshot|null)=>s?Object.fromEntries(Object.entries(s).filter(([k])=>!['inputs','events',...(systemCalculationVersion?['calculationVersion']:[])].includes(k))
+    if(canonicalFinance(before?.materialBom??null)!==canonicalFinance(after.materialBom??null))authorize(live,p,'financeBomEdit');
+    const head=(s:FinanceSnapshot|null)=>s?Object.fromEntries(Object.entries(s).filter(([k])=>!['inputs','events','materialBom',...(systemCalculationVersion?['calculationVersion']:[])].includes(k))
       .map(([key,value])=>[key,key==='sources'&&systemCalculationVersion?s.sources.filter(source=>
         !isBusinessSource(source)&&!isOperationsSource(source)&&!isDevelopmentSource(source)&&!isCapitalSource(source)&&
         !isReceivableSource(source)&&!isBudgetSource(source)):value])):null;
@@ -229,10 +234,20 @@ export function financeService(store:Store) {
     return changes;
   }
   function protectStructuredInputs(before:FinanceSnapshot|null,after:FinanceSnapshot) {
+    if(before?.materialBom||after.materialBom){
+      const protectedBom=(s:FinanceSnapshot|null)=>({model:s?.materialBom??null,inputs:s?.inputs.filter(row=>row.module==='bom')??[],
+        sources:s?.sources.filter(row=>s.materialBom?.quotes.some(q=>q.source===row.key)||s.inputs.some(i=>i.module==='bom'&&i.sourceKey===row.key))??[]});
+      if(financeDigest(protectedBom(before))!==financeDigest(protectedBom(after)))invalid('Use revision-bound BOM commands to edit material references and quotes.');
+    }
     const protectedRows=(s:FinanceSnapshot|null)=>[s?.inputs.filter(row=>isOperationsInput(row)||isDevelopmentInput(row)||isCapitalInput(row)||isReceivableInput(row)||isBudgetInput(row))??[],
       s?.sources.filter(row=>isOperationsSource(row)||isDevelopmentSource(row)||isCapitalSource(row)||isReceivableSource(row)||isBudgetSource(row))??[],
       s?.events.filter(isBudgetEvent)??[]];
     if(financeDigest(protectedRows(before))!==financeDigest(protectedRows(after)))invalid('Use revision-bound business source changes to write these records.');
+  }
+  function authorizeMaterialCommand(live:any,p:string,raw:unknown) {
+    if(Array.isArray(raw)&&raw.some(c=>['bomMigrate','bomQuote','bomUsage'].includes(c?.collection))){
+      authorize(live,p,'financePreview');authorize(live,p,'financeBomEdit');
+    }
   }
   function authorizeOperationsCommand(live:any,p:string,raw:unknown) {
     if(!Array.isArray(raw))return false;
@@ -333,7 +348,7 @@ export function financeService(store:Store) {
         if(parent?.policy.fx&&!s.policy.fx&&!archived(s))s=financeSnapshot({...s,policy:{...s.policy,
           currencyScales:{...parent.policy.currencyScales,...s.policy.currencyScales},fx:parent.policy.fx}});
         if(s.policy.fx)s.calculationVersion=financeCalculationVersion(s);
-        if(body.snapshot!==undefined)protectStructuredInputs(null,s);
+        if(body.snapshot!==undefined)protectStructuredInputs(parent?.materialBom?parent:null,s);
         changedRights(live,p,null,s);
         return insertDraft(live,p,s,body.parentId??null,body,context);
       });
@@ -439,6 +454,7 @@ export function financeService(store:Store) {
     return store.transaction(()=>{
       const live=authorize(user,p),body=financeCommand(raw,['snapshot','revision','changeSet','effectivePeriod','candidateSha256','previewCalculationVersion','fxSettings']);
       if(body.fxSettings!==undefined)authorize(live,p,'financeVersionEdit');
+      authorizeMaterialCommand(live,p,body.changeSet);
       const manufacturing=authorizeOperationsCommand(live,p,body.changeSet);
       authorizeCommercialSchedule(live,p,body.changeSet);
       authorizeDevelopmentCommitments(live,p,body.changeSet);
@@ -468,7 +484,7 @@ export function financeService(store:Store) {
           s.calculationVersion=financeCalculationVersion(s);
           if(body.previewCalculationVersion!==s.calculationVersion||body.candidateSha256!==financeDigest(s))invalid('Finance preview no longer matches this candidate or calculation version; preview again.',409);
           const calculation=calculateFinance(s);
-          if(manufacturing&&financeDigest({...s,calculationVersion:before.calculationVersion})===financeDigest(before))
+          if((manufacturing||body.changeSet.some((c:any)=>c.collection==='bomMigrate'))&&financeDigest({...s,calculationVersion:before.calculationVersion})===financeDigest(before))
             return {ok:true,id,projectId:p,revision:v.revision,status:v.status,changeSetId:null,
               snapshotSha256:financeDigest(before),calculationSha256:financeDigest(calculation),calculationVersion:s.calculationVersion,...state(p)};
           const problem=action?null:blockedCalculation(calculateFinance(before),calculation,s,commercialGaps(body.changeSet));
@@ -511,6 +527,7 @@ export function financeService(store:Store) {
   function preview(user:any,p:string,id:string,raw:unknown,compactPanel=false,timings?:FinanceTimings) {
     return store.transaction(()=>{
       const live=authorize(user,p),body=financeCommand(raw,['snapshot','revision','changeSet','effectivePeriod','clientSequence','panelProjection']);
+      authorizeMaterialCommand(live,p,body.changeSet);
       if(body.panelProjection!==undefined&&body.panelProjection!=='impact')invalid('Unsupported finance preview projection.');
       const action=budgetAction(body.changeSet);
       authorize(live,p,action==='confirm'?'financeApprove':'financePreview');
@@ -519,7 +536,7 @@ export function financeService(store:Store) {
       authorizeDevelopmentCommitments(live,p,body.changeSet);
       const annual=authorizeCommercialSchedule(live,p,body.changeSet);
       const receivable=authorizeReceivableTerms(live,p,body.changeSet);
-      if(annual||receivable||v.status==='draft')writableDraft(v);
+      if(annual||receivable||v.status==='draft'||Array.isArray(body.changeSet)&&body.changeSet.some((c:any)=>['bomQuote','bomUsage','bomMigrate'].includes(c?.collection)))writableDraft(v);
       const manufacturing=authorizeOperationsCommand(live,p,body.changeSet);
       revision(v,body.revision);
       const {source:before,calculation:beforeCalculation}=timeFinance(timings,'preview_saved_case',()=>calculated(p,id,v.revision));
@@ -983,6 +1000,7 @@ export function financeService(store:Store) {
         if(body.mappingVersion!=='P05.1'||rules.importFormat!=='cqa-import-P05.1'||rules.sourceSha256!==body.sourceSha256||
           !/^[a-f0-9]{64}$/.test(body.sourceSha256)||candidate.sources.some(r=>r.fingerprint!==body.sourceSha256)||
           financeDigest(candidate)!==body.validatedSnapshotSha256)invalid('CQA import validation binding failed',409);
+        if(candidate.materialBom)invalid('Archive imports must retain their original BOM.');
         changedRights(live,p,before,candidate);
         replaceContent(p,id,candidate);
         const now=new Date().toISOString();

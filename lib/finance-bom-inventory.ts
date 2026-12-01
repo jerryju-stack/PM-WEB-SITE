@@ -9,11 +9,11 @@ import {invalid} from './contracts.ts';
 export type BomReview={fingerprint:string;decisions:Record<string,{material?:string;purchase?:string;select?:string;defer?:boolean;reason:string}>};
 const key=(prefix:string,...values:unknown[])=>prefix+'-'+businessSlug(JSON.stringify(values));
 const present=(v:unknown)=>typeof v==='string'&&v.trim()?v:null;
-const digest=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value,(_,v)=>
+export const bomFingerprint=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value,(_,v)=>
   v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0)):v)).digest('hex');
 
 export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
-  const fingerprint=digest(s);
+  const fingerprint=bomFingerprint(s);
   if(review&&(review.fingerprint!==fingerprint||!review.decisions))invalid('Review fingerprint changed. Inventory this Case again.');
   const view=bomWorkspace(s,calculateFinance(s)),sources=new Map(s.sources.map(r=>[r.key,r])),inputs=new Map(businessInputs(s).map(r=>[r.key,r]));
   const persisted=new Set(s.inputs.map(r=>r.key));

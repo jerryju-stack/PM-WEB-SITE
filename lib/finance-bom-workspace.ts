@@ -5,12 +5,14 @@ import {fixedDecimal} from './finance-contracts.ts';
 import type {FinanceSnapshot,FinanceSource} from './finance-contracts.ts';
 import {invalid} from './contracts.ts';
 import {Decimal,ZERO,sum} from './finance-decimal.ts';
+import {originalUnitPrice} from './finance-bom-model.ts';
+import {bomFingerprint} from './finance-bom-inventory.ts';
 
 const scopeKey=(product:string,market:string|null,period:string)=>JSON.stringify([product,market,period]);
 const exact=(output:CalculationOutput|undefined)=>output?.exact?
   new Decimal(BigInt(output.exact.numerator),BigInt(output.exact.denominator)):null;
 const currencyOf=(s:FinanceSnapshot)=>archived(s)?'CNY':s.currency;
-const fieldValue=(input:BusinessInput|undefined)=>input?Decimal.from(input.value):null;
+const fieldValue=(input:BusinessInput|undefined)=>input?originalUnitPrice(input):null;
 const archiveAddress=(sheet:string|null|undefined,cell:string|null|undefined)=>{
   const row=/^[A-Z]+(\d+)$/.exec(cell??'')?.[1];
   return sheet&&row?sheet+'!'+row:null;
@@ -199,7 +201,49 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
   }:null;
   const rates=Object.fromEntries(periods.map(period=>[period.key,Object.fromEntries(Object.keys(snapshot.policy.currencyScales)
     .map(code=>[code,amount(businessFx(snapshot,code,period.key)?.rate??null)]))]));
-  return {currency,scale,periods,markets,rates,
+  const model=snapshot.materialBom,uses=new Map(model?.usages.map(u=>[u.key,u])),chosen=new Map(model?.selections.map(q=>[q.key,q])),revisions=new Map(model?.quotes.map(q=>[q.key,q]));
+  const legacyCatalog=new Map<string,Set<string>>();
+  for(const line of lines){
+    const meta=line.quantity?.conversion;
+    if(meta?.partNumber){
+      const k=JSON.stringify([meta.partSystem??'project-catalog',meta.partNumber]),specs=legacyCatalog.get(k)??new Set<string>();
+      specs.add(JSON.stringify([meta.specification,meta.partUnit]));legacyCatalog.set(k,specs);
+    }
+  }
+  const items=lines.map(({qty,rate,cost,quantity,price,adjustment,tooling,...row})=>{
+    const use=quantity&&uses.get(quantity.key),sel=use?.selection?chosen.get(use.selection):null,q=sel&&revisions.get(sel.quote);
+    const meta=quantity?.conversion,scope=JSON.stringify([meta?.partSystem??'project-catalog',meta?.partNumber]);
+    const legacyId=!archived(snapshot)&&meta?.partNumber&&meta.partUnit&&legacyCatalog.get(scope)?.size===1?'material-'+businessSlug(scope):null;
+    const field=toFields(price),sharedQuote=q&&field&&sel?{...field,key:sel.key,value:q.amount,readOnly:false}:null;
+    return {...row,qty:amount(qty),rate:amount(rate),cost:cost?.text(Math.max(scale,12))??null,
+      material:use?.material??legacyId,sharedQuote,baseQuantity:q?.baseQuantity??'1',basis:q?.basis??'1',priceUnit:q?.priceUnit??row.unit,
+      quantity:toFields(quantity),price:field,adjustment:toFields(adjustment),tooling:toFields(tooling),usage:usage.get(row.id)??[]};
+  });
+  const groups=new Map<string,typeof items>();
+  for(const item of items)append(groups,item.material??item.id,item);
+  const materials=[...groups].map(([key,group])=>{
+    let demand=ZERO,purchase=ZERO,directSpend=ZERO;
+    const issues=new Set<string>(),prices=new Set<string>();
+    for(const line of group){
+      if(!line.material)issues.add('Unconfirmed material or unit');
+      if(!line.price)issues.add('Missing quote');
+      else prices.add(line.sharedQuote?.key??JSON.stringify([line.reference,line.supplier,line.price.currency,line.price.value,line.period]));
+      if(!line.usage.length||line.usage.some(u=>u.demand===null))issues.add('Missing demand');
+      if(line.costIssue)issues.add(line.costIssue);
+      for(const u of line.usage){
+        if(u.demand!==null){
+          const count=Decimal.from(u.demand);demand=demand.add(count);
+          const source=line.sharedQuote??line.price;
+          if(source&&line.rate)purchase=purchase.add(count.mul(Decimal.from(source.value)).div(Decimal.from(line.baseQuantity)).mul(Decimal.from(line.rate)));
+        }
+        if(u.volume!==null&&line.cost!==null)directSpend=directSpend.add(Decimal.from(u.volume).mul(Decimal.from(line.cost)));
+      }
+    }
+    return {key,part:group[0].part,unit:group[0].unit,priceCount:prices.size,demand:amount(demand)!,purchase:money(purchase)!,direct:money(directSpend)!,
+      issues:[...issues],lines:group.map(l=>l.id)};
+  });
+  return {currency,scale,periods,markets,rates,materials,shared:!!model,
+    migrationFingerprint:!model&&!archived(snapshot)?bomFingerprint(snapshot):null,
     metrics:{piece:money(ratio(direct,pieces)),tooling:toolingIssues.size?null:money(knownTooling),ratio:percent(direct,sales),
       delta:money(baseline&&pieces&&direct&&before?direct.sub(before):null),direct:money(direct),sales:money(sales),pieces:amount(pieces),
       knownDirect:money(known),knownTooling:money(knownTooling),toolingAssets:toolingAmounts.filter(value=>value.n>0n).length,
@@ -207,9 +251,7 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
     products:productResults.map(row=>({key:row.key,label:row.label,pieces:amount(row.pieces),sales:money(row.sales),direct:money(row.direct),
       known:money(row.known),piece:money(ratio(row.direct,row.pieces)),ratio:percent(row.direct,row.sales),
       years:row.years.map(year=>({key:year.key,pieces:amount(year.pieces),sales:money(year.sales),direct:money(year.direct),piece:money(ratio(year.direct,year.pieces))}))})),
-    lines:lines.map(({qty,rate,cost,quantity,price,adjustment,tooling,...row})=>({...row,qty:amount(qty),rate:amount(rate),
-      cost:cost?.text(Math.max(scale,12))??null,quantity:toFields(quantity),price:toFields(price),adjustment:toFields(adjustment),tooling:toFields(tooling),
-      usage:usage.get(row.id)??[]})),
+    lines:items,
     quoteOptions:[...quotes].flatMap(([key,options])=>options.length===1?[{key,label:options[0].conversion.label}]:[])
   };
 }

@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {originalUnitPrice,selectedPriceRows} from './finance-bom-model.ts';
 import {financeKey,fixedDecimal,sharedDemandMetric} from './finance-contracts.ts';
 import type {FinanceInput,FinanceSnapshot,FinanceSource,FixedDecimal} from './finance-contracts.ts';
 import type {CalculationBuilder,Value} from './finance-calculation-types.ts';
@@ -78,7 +79,7 @@ export function businessFx(s:FinanceSnapshot,currency:string,period:string) {
 /** Project the editable rows already mapped by P05. Only changed rows are persisted in a draft. */
 export function businessInputs(s:FinanceSnapshot):BusinessInput[] {
   const stored=s.inputs.filter(isBusiness);
-  if(!archived(s))return stored.filter(row=>!row.conversion.origin);
+  if(!archived(s))return selectedPriceRows(s,stored.filter(row=>!row.conversion.origin));
   const existing=new Map(stored.map(row=>[row.key,row])),sources=new Map(s.sources.map(row=>[row.sheet+'|'+row.cell,row]));
   const markets=s.markets.filter(m=>typeof m.metadata.productKey==='string');
   const rows:BusinessInput[]=[];
@@ -175,6 +176,7 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   if(!archived(s)&&s.policy.rules.model!=='manufacturing')invalid('Business inputs require a manufacturing forecast.');
   const recordFields=['collection','recordType','productKey','marketKey','reference','partNumber','assetKey','currency','values'];
   if(type==='bom')recordFields.push('partName','supplier','partUnit','toolingCurrency');
+  if(s.materialBom&&type==='bom')recordFields.push('position');
   if(Object.keys(raw).some(key=>!recordFields.includes(key)))invalid('Unknown business record field.');
   if(archived(s)&&type!=='bom')invalid('Use the mapped source rows to edit archived commercial and factory schedules.');
   const product=financeKey(raw.productKey);
@@ -213,7 +215,8 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
     if(typeof value!=='string'||value.trim().length>(field==='partUnit'?30:120))return invalid('Enter a valid BOM '+field+'.');
     if(value.trim())partMetadata[field]=value.trim();
   }
-  const group=type==='commercial'?'sales:'+product+':'+market:type==='factory'?'factory:'+product:'part:new:'+product+':'+market+':'+businessSlug(part.toLowerCase());
+  const position=raw.position===undefined?'':':'+financeKey(raw.position);
+  const group=type==='commercial'?'sales:'+product+':'+market:type==='factory'?'factory:'+product:'part:new:'+product+':'+market+':'+businessSlug(part.toLowerCase()+position);
   const replacedKeys=new Set(replacing.map(row=>row.key));
   const known=knownRows.filter(row=>!replacedKeys.has(row.key));
   const previousKeys=[...new Set(replacing.map(row=>row.sourceKey))].sort();
@@ -222,7 +225,7 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   for(const period of periods) {
     const existing=known.filter(row=>row.productKey===product&&row.periodKey===period&&
       (row.marketKey===market||type==='bom'&&(!row.marketKey||!market)));
-    if(existing.some(row=>row.conversion.businessGroup===group||type==='bom'&&String(row.conversion.partNumber).toLowerCase()===part.toLowerCase()))
+    if(existing.some(row=>row.conversion.businessGroup===group||!position&&type==='bom'&&String(row.conversion.partNumber).toLowerCase()===part.toLowerCase()))
       invalid('A record with this business key and period already exists in this or an overlapping shared market.');
     if(type==='commercial'&&fields.has('annual_reduction')) {
       const ordinal=Number(s.periods.find(p=>p.key===period)?.metadata.ordinal);
@@ -369,7 +372,7 @@ export function businessValue(b:CalculationBuilder,row:FinanceInput):Value {
   const id='input:'+row.key;
   const prior=b.values.get(id+':fx')??b.values.get(id+':converted')??b.values.get(id);
   if(prior)return prior;
-  const src=b.snapshot.sources.find(source=>source.key===row.sourceKey),q=Decimal.from(row.value);
+  const src=b.snapshot.sources.find(source=>source.key===row.sourceKey),q=originalUnitPrice(row as BusinessInput);
   const label=String(row.conversion.label??row.metricKey);
   if(row.currency&&!archived(b.snapshot))return b.money({id,sourceKey:row.sourceKey,inputKey:row.key,role:label,
     unit:row.unit,currency:row.currency,periods:[row.periodKey],value:q.text(),status:'ok',sheet:src?.sheet,cell:src?.cell},q,b.snapshot.currency,row.periodKey);

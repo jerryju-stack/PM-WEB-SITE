@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import {indexMissingHistory} from './history-index.ts';
 import {addSharedFinanceDrafts,createFinanceSchema} from './finance-schema.ts';
+import {createMaterialSchema} from './finance-bom-storage.ts';
 export type Migration = { version: number; name: string; up: (db: DatabaseSync) => void };
 export const migrations: Migration[] = [{
   version: 1, name: 'resource_versions',
@@ -185,7 +186,7 @@ export const migrations: Migration[] = [{
         BEGIN SELECT RAISE(ABORT,'Only a current shared finance draft can be discarded'); END;
     `);
   },
-}];
+},{version:14,name:'case_material_purchase_selections',up:createMaterialSchema}];
 /** Each migration and its marker commit together. Failed migrations can be retried on next open. */
 export function applyMigrations(db: DatabaseSync, steps: Migration[] = migrations) {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
