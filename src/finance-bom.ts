@@ -14,11 +14,16 @@ type Field=NonNullable<Line['price']>;
 type Scope={product:string;market:string;period:string};
 type Link=(key:string,filters?:Record<string,string|null>)=>string;
 type FieldName='quantity'|'price'|'adjustment'|'tooling';
-type Update={collection:'inputs';key:string;periodKey:string;value:FixedDecimal;currency?:string};
+type Update={collection:'inputs'|'bomQuote';key:string;periodKey:string;value:FixedDecimal;currency?:string};
 type Add={collection:'business';recordType:'bom';productKey:string;marketKey:string|null;periodKey:string;reference:string;partNumber:string;
   partName:string;supplier:string;partUnit:string;currency:string;assetKey?:string;toolingCurrency?:string;values:Record<string,FixedDecimal>};
 type FirstTooling={collection:'bomTooling';key:string;periodKey:string;value:FixedDecimal};
-type Command=Update|Add|FirstTooling;
+type UsageAdd={collection:'bomUsage';selection:string;productKey:string;marketKey:string|null;periodKey:string;position:string;quantity:FixedDecimal;adjustment:FixedDecimal};
+type Reselect={collection:'bomSelect';key:string;quote:string;periodKey:string};
+type Supply={collection:'bomSupply';key:string;value:FixedDecimal;currency:string;basis:string;reference:string;periodKey:string};
+type Migration={collection:'bomMigrate';review:{fingerprint:string;decisions:Record<string,never>}};
+type Command=Update|Add|FirstTooling|UsageAdd|Reselect|Supply|Migration;
+const editable=(line:Line,key:FieldName)=>key==='price'?line.sharedQuote??line.price:line[key];
 const labels={quantity:'Usage per product',price:'Original unit price',adjustment:'Landed adjustment per part',tooling:'Supplier tooling cost'};
 const stableText=(value:string)=>value.trim().normalize('NFKC').toLowerCase();
 const clean=(value:string)=>stableText(value).replace(/[\s\p{Dash_Punctuation}]/gu,'');
@@ -80,9 +85,13 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
   const newTooling=new Map<string,{key:string;periodKey:string;text:string}>();
   const elements=new Map<string,Field>();
   const params=new URLSearchParams(location.search);
+  let byMaterial=params.get('groupBy')==='material',migration=false;
+  const usages:UsageAdd[]=[];
+  const selections=new Map<string,Reselect>();
+  const supplied=new Map<string,Supply>();
   search=params.get('part')??'';
   const indexFields=()=>{elements.clear();for(const line of data.lines)for(const key of Object.keys(labels) as FieldName[]){
-    const field=line[key];if(field)elements.set(field.key,field);
+    const field=editable(line,key);if(field)elements.set(field.key,field);
   }};
   indexFields();
   const defaultPeriod=()=>data.periods.find(period=>data.lines.some(line=>line.period===period.key))?.key??data.periods[0]?.key??'';
@@ -96,7 +105,11 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
   const namePeriod=(key:string)=>data.periods.find(item=>item.key===key)?.label??key;
   const money=(value:string|null)=>displayMoney(value,data.currency,data.scale);
   const currencies=Object.keys(workspace.currencies);
-  const current=(field:Field|null)=>field?drafts.get(field.key)??{text:valueText(field),currency:field.currency}:null;
+  const current=(field:Field|null)=>{
+    if(!field)return null;
+    const selected=selections.get(field.key),quote=selected&&data.quoteHistory.find(h=>h.selection===field.key)?.revisions.find(q=>q.key===selected.quote);
+    return drafts.get(field.key)??(quote?{text:inputDecimal(quote.amount),currency:quote.currency}:{text:valueText(field),currency:field.currency});
+  };
   const editValue=(value:string)=>{
     const normalized=candidateValue(value.trim());
     if(!normalized||normalized.scale>12)throw Error('Enter a number with up to 12 decimal places.');
@@ -109,27 +122,28 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
   }
   const moneyOrDash=(field:Field|null)=>field?displayMoney(valueText(field),field.currency??data.currency,
     workspace.currencies[field.currency??data.currency]):'—';
-  const changes=()=>drafts.size+added.length+newTooling.size;
-  function clearChanges(){drafts.clear();added.length=0;newTooling.clear();}
+  const changes=()=>drafts.size+added.length+newTooling.size+usages.length+selections.size+supplied.size+Number(migration);
+  function clearChanges(){drafts.clear();added.length=0;newTooling.clear();usages.length=0;selections.clear();supplied.clear();migration=false;}
   function invalidate(){
     coordinator.invalidate();loading=false;preview=undefined;approved=undefined;review=false;problem='';notice='';
   }
   const lock=()=>saving||!!pending||stale;
   function locate(line:Line){
     if(!lock()&&(review||loading))invalidate();
-    product=line.product;market=line.market??'';period=line.period;search='';unpriced=false;detailId=line.id;render();
+    byMaterial=false;product=line.product;market=line.market??'';period=line.period;search='';unpriced=false;detailId=line.id;render();
     view.querySelector<HTMLElement>('[data-bom-line="'+CSS.escape(line.id)+'"]')?.focus();
   }
   function trackedScope(){
     const url=new URL(location.href);
     url.searchParams.set('bomView','overview');
+    if(byMaterial)url.searchParams.set('groupBy','material');else url.searchParams.delete('groupBy');
     for(const [key,value] of Object.entries({product,market,period,part:search,bomLine:data.lines.find(line=>line.id===detailId)?.quantity?.key??''}))
       if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);
     history.replaceState(history.state,'',url);
   }
   const textNumber=(value:string)=>num(value,Math.min(12,(value.split('.')[1]??'').length));
   function input(line:Line,key:FieldName){
-    const field=line[key],value=current(field);
+    const field=editable(line,key),value=current(field);
     const entry=key==='tooling'?line.toolingEntry:null;
     if(!draftOpen||(!field&&!entry)||field?.readOnly||review){
       if(key==='tooling')return html(moneyOrDash(field));
@@ -139,40 +153,49 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     const attr=entry?'data-bom-entry="'+html(entry)+'" placeholder="0 or amount"':'data-bom-value="'+html(field!.key)+'"';
     const text=entry?newTooling.get(entry)?.text:value?.text,currency=entry?data.currency:value?.currency;
     return '<input class="fin-bom-number" type="text" inputmode="decimal" autocomplete="off" maxlength="38" '+attr+
-      ' data-bom-field="'+key+'" aria-label="'+html(line.part+' '+labels[key])+'" value="'+html(text??'')+'"'+(lock()?' disabled':'')+'>'+
+      ' data-bom-field="'+key+'" aria-label="'+html(line.part+' '+(key==='price'&&line.sharedQuote?'Shared purchase quote':labels[key]))+'" value="'+html(text??'')+'"'+(lock()?' disabled':'')+'>'+
       (currency?'<small class="fin-state">'+html(currency)+'</small>':'');
   }
   function lineCost(line:Line){
-    if(![line.quantity,line.price,line.adjustment].some(field=>field&&drafts.has(field.key)))return line.cost;
-    const q=current(line.quantity),p=current(line.price),a=current(line.adjustment);
+    if(![line.quantity,editable(line,'price'),line.adjustment].some(field=>field&&(drafts.has(field.key)||selections.has(field.key))))return line.cost;
+    const q=current(line.quantity),p=current(editable(line,'price')),a=current(line.adjustment);
     if(!q||!p?.currency||!a)return null;
     const rate=data.rates[line.period]?.[p.currency];
     if(!rate)return null;
     try{
       const count=Decimal.from(editValue(q.text)),price=Decimal.from(editValue(p.text)),add=Decimal.from(editValue(a.text));
-      const landed=price.mul(Decimal.from(rate)).add(add);
+      const landed=price.div(Decimal.from(line.baseQuantity)).mul(Decimal.from(rate)).add(add);
       return count.n<0n||price.n<0n||landed.n<0n?null:count.mul(landed).text(12);
     }catch{return null;}
   }
   function formula(line:Line){
-    const field=line.price,value=current(field),rate=value?.currency?data.rates[line.period]?.[value.currency]??null:null;
+    const field=editable(line,'price'),value=current(field),rate=value?.currency?data.rates[line.period]?.[value.currency]??null:null;
     const cost=lineCost(line);
     return cost!==null&&current(line.quantity)&&value&&rate&&current(line.adjustment)?
-      current(line.quantity)!.text+' × ('+value.text+' '+value.currency+' × '+rate+' + '+current(line.adjustment)!.text+' '+data.currency+') = '+money(cost):
+      current(line.quantity)!.text+' × ('+value.text+' '+value.currency+(Decimal.from(line.baseQuantity).cmp(Decimal.from(1))?' ÷ '+textNumber(line.baseQuantity):'')+' × '+rate+' + '+current(line.adjustment)!.text+' '+data.currency+') = '+money(cost):
       cost!==null?'Recorded source contribution '+money(cost):line.costIssue??'Complete the usage, quote, Case FX and landed adjustment.';
   }
   function detail(line:Line){
-    const field=line.price,value=current(field);
+    const field=editable(line,'price'),value=current(field);
     const quoteField=field?'price':'quantity';
     const tooling=line.tooling;
     const shared=tooling&&data.lines.filter(item=>item.tooling?.key===tooling.key).length>1;
+    const history=data.quoteHistory.find(h=>h.selection===line.sharedQuote?.key);
     return '<div class="fin-bom-line-detail"><p class="fin-muted" data-bom-formula>'+html(formula(line))+'</p><p class="fin-muted">'+
       html([line.reference,line.address].filter(Boolean).join(' · ')||'Source pending')+'</p>'+
       (tooling?'<p>'+financeUrl(toolingLink(tooling.key,{product:tooling.product,market:tooling.market,period:tooling.period}),shared?'Shared tooling asset':'Tooling asset')+'</p>':'')+
-      '<div class="fin-actions">'+(draftOpen&&line[quoteField]&&!line[quoteField].readOnly?'<label>'+labels[quoteField]+' '+input(line,quoteField)+'</label>':'')+
+      '<div class="fin-actions">'+(draftOpen&&editable(line,quoteField)&&!editable(line,quoteField)!.readOnly?'<label>'+(line.sharedQuote?'Shared purchase quote / '+line.basis+' '+html(line.priceUnit):labels[quoteField])+' '+input(line,quoteField)+'</label>':'')+
       (draftOpen&&field&&!field.readOnly?'<label>Quote currency<select data-bom-currency="'+html(field.key)+'"'+(lock()?' disabled':'')+'>'+
         currencies.map(code=>option(code,code,value?.currency??'')).join('')+'</select></label>':'')+
+      (draftOpen&&history&&history.revisions.length>1?'<label>Use quote revision<select data-quote-selection="'+html(history.selection)+'"'+(lock()?' disabled':'')+'>'+
+        history.revisions.map(q=>option(q.key,'v'+q.revision+' · '+inputDecimal(q.amount)+' '+q.currency+' / '+q.basis+' '+q.unit,
+          selections.get(history.selection)?.quote??history.active)).join('')+'</select></label>':'')+
       '<label>Landed adjustment per part '+input(line,'adjustment')+'</label></div>'+
+      (draftOpen&&data.shared&&!field&&line.quantity&&!review?'<form data-bom-supply="'+html(line.quantity.key)+'" class="fin-filters">'+
+        '<label>Quote reference<input required maxlength="200" name="reference"></label><label>Quote amount<input required name="amount" inputmode="decimal"></label>'+
+        '<label>Priced quantity ('+html(line.unit)+')<input required name="basis" value="1" inputmode="decimal"></label>'+
+        '<label>Currency<select name="currency">'+currencies.map(code=>option(code,code,data.currency)).join('')+'</select></label>'+
+        '<button type="submit" class="small-btn"'+(lock()?' disabled':'')+'>Stage supplier quote</button></form>':'')+
       (field?.readOnly||line.quantity?.readOnly?'<p class="fin-muted">Read-only source record</p>':'')+'</div>';
   }
   function partRows(){
@@ -192,7 +215,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     return '<p class="fin-muted" id="fin-bom-row-count">'+lines.length+' rows · '+lines.filter(line=>line.cost!==null).length+' priced</p>'+
       (body||staged?table('Product BOM',[
         'Part / supplier','<button type="button" class="fin-link" data-bom-sort aria-pressed="'+sorted+'">Direct BOM Cost '+(sorted?'↓':'↕')+
-        '</button><small class="fin-state">'+html(data.currency)+' / finished piece</small>','Usage','Original unit price',
+        '</button><small class="fin-state">'+html(data.currency)+' / finished piece</small>','Usage per product',data.shared?'Shared purchase quote':'Original unit price',
         'Supplier tooling cost<small class="fin-state">One-time per asset</small>',''],body+staged,'fin-bom-table'):
         '<p class="fin-muted">No itemized BOM in this scope. Open annual material cost or the source inputs for historical evidence.</p>');
   }
@@ -200,7 +223,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     if(!search.trim())return '';
     const groups=new Map<string,Line[]>();
     for(const line of data.lines){
-      const key=JSON.stringify([stableText(line.part),stableText(line.unit)]),group=groups.get(key)??[];
+      const key=line.material??line.id,group=groups.get(key)??[];
       group.push(line);groups.set(key,group);
     }
     const matches=[...groups.values()].filter(lines=>lines.some(line=>(!unpriced||needsQuote(line))&&
@@ -226,7 +249,24 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
             '</button><small class="fin-state">'+html(row.line.reference)+'</small></td></tr>').join(''),'fin-bom-table')+'</details>';
       }).join(''):'<p class="fin-muted">No project parts match this search.</p>')+'</section>';
   }
+  function materialOverview(){
+    const lines=new Map(data.lines.map(l=>[l.id,l]));
+    return table('Project materials',['Material / uses','Project demand','Purchase price','Purchase spend','Direct material spend','Missing data'],
+      data.materials.map(m=>{
+        const refs=m.lines.map(id=>lines.get(id)!),price=refs.find(l=>l.price)?.price;
+        const details=refs.flatMap(l=>(l.usage.length?l.usage:[{market:l.market,volume:null,demand:null}]).map(u=>
+          '<tr>'+td(nameProduct(l.product))+td(nameMarket(u.market))+td(namePeriod(l.period))+td(l.supplier||'—')+
+          td(l.price?valueText(l.price)+' '+l.price.currency+' / '+m.unit:'—')+td(l.qty)+td(u.volume)+td(u.demand)+
+          '<td><button type="button" class="fin-link" data-bom-locate="'+html(l.id)+'">'+html('Locate '+nameProduct(l.product))+'</button><small class="fin-state">'+
+          html([l.reference,l.address,l.quantity?.key].filter(Boolean).join(' · '))+'</small></td></tr>')).join('');
+        return '<tr data-material="'+html(m.key)+'"><th><details><summary>'+html(m.part)+'</summary>'+
+          table('Material uses '+m.part,['Product','Market','Period','Supplier','Unit price','Usage','Forecast','Demand','Source'],details)+'</details></th>'+
+          td((m.demand===null?'—':textNumber(m.demand))+' '+m.unit)+td(m.priceCount>1?m.priceCount+' quotes':price?valueText(price)+' '+price.currency+' / '+m.unit:'—')+
+          td(money(m.purchase))+td(money(m.direct))+td(m.issues.join(' · ')||'—')+'</tr>';
+      }).join(''),'fin-bom-table');
+  }
   function productsOverview(){
+
     const years=data.periods.filter(p=>data.products.some(item=>item.years.some(year=>year.key===p.key)));
     return table('BOM product overview',['Product','Direct material / piece','Direct BOM / sales',...years.map(p=>html(p.label+' volume'))],
       data.products.map(item=>'<tr><th scope="row"><button type="button" class="fin-link" data-bom-product="'+html(item.key)+
@@ -237,6 +277,10 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     if(!adding)return '';
     return '<form id="fin-bom-new-form" class="fin-settings"><p class="fin-muted">'+
       html(nameProduct(product)+' · '+nameMarket(market||null)+' · '+namePeriod(period))+'</p><div class="fin-filters">'+
+      (data.shared?'<label>Material and purchase quote<select name="selection">'+option('','New material','')+
+        [...new Map(data.lines.filter(l=>l.sharedQuote&&l.period===period).map(l=>[l.sharedQuote!.key,l])).values()]
+          .map(l=>option(l.sharedQuote!.key,l.part+' · '+l.reference+' · '+valueText(l.sharedQuote)+' '+l.sharedQuote!.currency,'')).join('')+
+        '</select></label><label>Assembly position<input name="position" maxlength="80"></label>':'')+
       ['partNumber|Part number|100','partName|Part name|120','supplier|Supplier|120','partUnit|Part unit|30','reference|Quote reference|200',
         'quantity|Usage|38','price|Original unit price|38','adjustment|Landed adjustment per part|38','assetKey|New tooling asset ID|120','tooling|New tooling amount|38']
         .map(item=>{const [key,label,length]=item.split('|');return '<label>'+label+'<input name="'+key+'" maxlength="'+length+'"'+
@@ -255,10 +299,10 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     const impact=next.map((item,i)=>'<tr><th scope="row">'+html(item.label)+'</th>'+td(old[i].value)+td(item.value)+'</tr>').join('');
     const previous=new Map(comparison.before.lines.map(line=>[line.id,line]));
     const changed=new Set(preview.fields.filter(field=>field.metricKey!=='p08.tooling').map(field=>field.key));
-    const lineChanges=after.lines.filter(line=>[line.quantity,line.price,line.adjustment].some(field=>field&&changed.has(field.key)));
+    const lineChanges=after.lines.filter(line=>[line.quantity,line.price,line.sharedQuote,line.adjustment].some(field=>field&&changed.has(field.key)));
     const fieldLabel=(key:string)=>labels[({part_quantity:'quantity',part_price:'price',landed_adjustment:'adjustment',tooling:'tooling'} as Record<string,FieldName>)[key.slice(4)]]??key;
     const fields=preview.fields.map(field=>{
-      const line=after.lines.find(item=>[item.quantity,item.price,item.adjustment,item.tooling].some(input=>input?.key===field.key));
+      const line=after.lines.find(item=>[item.quantity,item.price,item.sharedQuote,item.adjustment,item.tooling].some(input=>input?.key===field.key));
       const before=field.before?inputDecimal(field.before)+(field.beforeCurrency?' '+field.beforeCurrency:''):'—';
       const value=field.after?inputDecimal(field.after)+(field.currency?' '+field.currency:''):'—';
       const label=field.metricKey==='p08.tooling'&&field.before?line?.asset:line?.part;
@@ -272,9 +316,15 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
       (lineChanges.length?table('BOM line costs',['Line','Product / period','Saved Direct BOM Cost','Candidate Direct BOM Cost'],lineChanges.map(line=>
         '<tr><th scope="row">'+html(line.part)+'</th>'+td(nameProduct(line.product)+' · '+namePeriod(line.period))+
         td(money(previous.get(line.id)?.cost??null))+td(money(line.cost))+'</tr>').join('')):'')+
-      (lineChanges.length?table('Product cost impact',['Product','Saved direct material / piece','Candidate direct material / piece'],
-        after.products.filter(item=>lineChanges.some(line=>line.product===item.key)).map(item=>'<tr><th scope="row">'+html(item.label)+
-          '</th>'+td(money(comparison.before.products.find(product=>product.key===item.key)?.piece??null))+td(money(item.piece))+'</tr>').join('')):'')+
+      (lineChanges.length?table('Product cost impact',['Product','Saved direct material / piece','Candidate direct material / piece','Affected demand','Change in material spend'],
+        after.products.filter(item=>lineChanges.some(line=>line.product===item.key)).map(item=>{
+          const old=comparison.before.products.find(product=>product.key===item.key);
+          const affected=lineChanges.filter(l=>l.product===item.key).flatMap(l=>l.usage.map(u=>u.demand===null?'—':textNumber(u.demand)+' '+l.unit));
+          return '<tr><th scope="row">'+html(item.label)+'</th>'+td(money(old?.piece??null))+td(money(item.piece))+td(affected.join(' + '))+
+            td(money(item.direct&&old?.direct?Decimal.from(item.direct).sub(Decimal.from(old.direct)).text(data.scale):null))+'</tr>';
+        }).join('')):'')+
+      (lineChanges.length&&after.metrics.direct&&comparison.before.metrics.direct?'<p>Project material spend change · '+
+        html(money(Decimal.from(after.metrics.direct).sub(Decimal.from(comparison.before.metrics.direct)).text(data.scale)))+'</p>':'')+
       table('Changed BOM inputs',['Part or asset','Scope','Input','Period','Saved','Candidate'],fields,'fin-bom-table')+
       '<div class="fin-actions">'+button('Back to editing','fin-bom-back-edit','small-btn',lock())+
       button(pending?'Check / retry Save Draft':'Save Draft','fin-bom-save','primary',saving||stale||preview.saveBlocked)+'</div></section>';
@@ -294,7 +344,11 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     if(editEntry&&draftOpen)editEntry.disabled=lock();
     const expanded=[...view.querySelectorAll<HTMLDetailsElement>('.fin-bom-pinned[open]')].map(item=>item.id);
     const annual=data.products.find(item=>item.key===product)?.years??[];
-    view.innerHTML='<section class="fin-panel"><h2>Product overview</h2>'+productsOverview()+'</section>'+
+    const controls='<div class="fin-actions">'+button('按产品 / By product','fin-by-product',byMaterial?'small-btn':'primary')+
+      button('按物料 / By material','fin-by-material',byMaterial?'primary':'small-btn')+'</div>';
+    const state=data.shared?'Shared purchase quotes':workspace.archived?'Legacy archive · source review required':'Legacy row prices · awaiting migration review';
+    view.innerHTML=controls+'<p class="fin-muted">'+state+'</p>'+(byMaterial?'<section class="fin-panel"><h2>Project materials</h2>'+materialOverview()+'</section>':
+      '<section class="fin-panel"><h2>Product overview</h2>'+productsOverview()+'</section>'+
       '<section class="fin-panel fin-bom-ledger"><h2>'+html(nameProduct(product)||'Product')+' BOM</h2><form id="fin-bom-search">'+
       '<label>Market<select id="fin-bom-market">'+option('','All markets',market)+
       data.markets.filter(item=>!item.product||item.product===product).map(item=>option(item.key,item.label,market)).join('')+'</select></label>'+
@@ -304,6 +358,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
       '<label class="fin-bom-quote-filter"><input type="checkbox" id="fin-bom-unpriced"'+(unpriced?' checked':'')+'> Awaiting quote</label></form>'+
       '<div id="fin-bom-matches">'+searchResults()+'</div>'+
       (draftOpen?'<div class="fin-actions fin-bom-edit-actions">'+button('Add BOM line','fin-bom-add','small-btn',lock()||review||!product||!period)+
+        (data.migrationFingerprint&&data.periods.length?button('Review shared quote migration','fin-bom-migrate','small-btn',lock()||review||!!changes()):'')+
         button('Undo changes','fin-bom-undo','small-btn',lock()||!changes())+
         (review?'':button('Preview Change','fin-bom-preview','primary',!changes()||lock()))+
         '<span id="fin-bom-staged" class="fin-muted"></span></div>':'')+
@@ -316,7 +371,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
       '<details class="fin-bom-pinned" id="fin-bom-evidence"><summary>Quote evidence and source records</summary><p>'+
       financeUrl(sourceLink('',{bomView:'inputs',product,market:market||null,period,part:null}),'Purchasing source inputs')+
       (legacy?' · '+financeUrl(legacy,'Archived market BOMs and source totals')+' · '+financeUrl(sourceLink('',{bomView:'annual',product}),'Archived annual material cost'):'')+
-      '</p></details></section>';
+      '</p></details></section>');
     for(const id of expanded){const disclosure=view.querySelector<HTMLDetailsElement>('#'+id);if(disclosure)disclosure.open=true;}
     notices();
   }
@@ -334,16 +389,18 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     invalidateWorkspace();invalidate();stale=true;problem='The draft revision changed. Reload the latest draft to continue.';
   }
   function request():CommercialRequest<Command>{
+    if(migration&&data.migrationFingerprint)return {effectivePeriod:{from:data.periods[0].key,to:data.periods.at(-1)!.key},
+      changeSet:[{collection:'bomMigrate',review:{fingerprint:data.migrationFingerprint,decisions:{}}}]};
     const updates:Update[]=[...drafts].map(([key,change])=>{
       const field=elements.get(key)! as Field;
       const type=data.lines.find(line=>line.tooling?.key===key)?'tooling':data.lines.find(line=>line.adjustment?.key===key)?'adjustment':'quote';
       const value=type==='tooling'?toolingValue(change.text,change.currency!):type==='adjustment'?editValue(change.text):numberField(change.text,'Usage or quote');
-      return {collection:'inputs',key,periodKey:field.period,value,...(change.currency&&change.currency!==field.currency?{currency:change.currency}:{})};
+      return {collection:data.lines.some(l=>l.sharedQuote?.key===key)?'bomQuote':'inputs',key,periodKey:field.period,value,...(change.currency&&change.currency!==field.currency?{currency:change.currency}:{})};
     });
     const firstQuotes:FirstTooling[]=[...newTooling.values()].map(({key,periodKey,text})=>({
       collection:'bomTooling',key,periodKey,value:toolingValue(text,data.currency)
     }));
-    const changeSet=[...firstQuotes,...added,...updates];
+    const changeSet=[...firstQuotes,...added,...usages,...selections.values(),...supplied.values(),...updates];
     const order=data.periods.filter(item=>changeSet.some(change=>change.periodKey===item.key));
     return {effectivePeriod:{from:order[0].key,to:order.at(-1)!.key},changeSet};
   }
@@ -402,6 +459,7 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     const key=target.dataset.bomValue??target.dataset.bomCurrency;
     const field=key?elements.get(key):undefined;
     if(!key||!field||lock())return;
+    selections.delete(key);
     const prior=current(field)!;
     const next=target.dataset.bomCurrency?{...prior,currency:target.value}:{...prior,text:target.value};
     const original=valueText(field);
@@ -446,6 +504,10 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
       added.splice(Number(target.dataset.bomRemove),1);invalidate();render();return;
     }
     switch(target.id){
+      case 'fin-by-material':case 'fin-by-product':
+        if(lock()||!abandonForm())return;
+        byMaterial=target.id==='fin-by-material';adding=false;render();trackedScope();break;
+      case 'fin-bom-migrate':migration=true;invalidate();void prepare();break;
       case 'fin-bom-add':adding=true;render();view.querySelector<HTMLInputElement>('[name=partNumber]')?.focus();break;
       case 'fin-bom-cancel-add':adding=false;render();break;
       case 'fin-bom-undo':clearChanges();adding=false;invalidate();notice='Restored saved BOM values.';render();break;
@@ -475,6 +537,21 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
   });
   view.addEventListener('change',event=>{
     const target=event.target as HTMLInputElement|HTMLSelectElement;
+    const selection=target.dataset.quoteSelection;
+    if(selection&&!lock()){
+      const history=data.quoteHistory.find(h=>h.selection===selection)!;
+      drafts.delete(selection);
+      if(history.active===target.value)selections.delete(selection);
+      else selections.set(selection,{collection:'bomSelect',key:selection,periodKey:elements.get(selection)!.period,quote:target.value});
+      invalidate();render();return;
+    }
+    if(target.name==='selection'){
+      const form=target.closest('form')!;
+      for(const field of ['partNumber','partName','supplier','partUnit','reference','price','currency','tooling','toolingCurrency','assetKey','existing']){
+        (form.elements.namedItem(field) as HTMLInputElement).disabled=!!target.value;
+      }
+      (form.elements.namedItem('position') as HTMLInputElement).required=!!target.value;
+    }
     if(target.dataset.bomCurrency){changeValue(target);return;}
     if(target.id==='fin-bom-market'||target.id==='fin-bom-period'){
       if(!abandonForm()){target.value=target.id==='fin-bom-market'?market:period;return;}
@@ -489,8 +566,20 @@ export function mountBom(root:HTMLElement,editing:boolean,workspace:Workspace,ve
     event.preventDefault();
     const entries=new FormData(form),read=(key:string)=>String(entries.get(key)??'').trim();
     if(form.id==='fin-bom-search'){search=read('term');render();trackedScope();view.querySelector<HTMLInputElement>('[name=term]')?.focus();return;}
+    if(form.dataset.bomSupply&&!lock()){
+      try{
+        const key=form.dataset.bomSupply;supplied.set(key,{collection:'bomSupply',key,periodKey:period,value:numberField(read('amount'),'Quote amount'),
+          reference:read('reference'),basis:read('basis'),currency:read('currency')});invalidate();notice='Supplier quote staged.';notices();
+      }catch(error){problem=(error as Error).message;notices();}
+      return;
+    }
     if(form.id!=='fin-bom-new-form'||lock())return;
     try{
+      if(read('selection')){
+        usages.push({collection:'bomUsage',selection:read('selection'),position:read('position'),productKey:product,marketKey:market||null,
+          periodKey:period,quantity:numberField(read('quantity'),labels.quantity),adjustment:editValue(read('adjustment'))});
+        adding=false;invalidate();render();return;
+      }
       const existing=read('existing'),assetKey=read('assetKey'),tooling=read('tooling'),toolingCurrency=read('toolingCurrency');
       if(workspace.archived&&!market)throw Error('Select a market for an archived BOM.');
       if(existing&&(assetKey||tooling)||!!assetKey!==!!tooling)throw Error('Choose an existing tooling asset or enter both a new asset ID and amount.');

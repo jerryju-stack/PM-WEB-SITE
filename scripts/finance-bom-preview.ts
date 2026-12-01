@@ -6,10 +6,12 @@ import {openStore} from '../lib/database.ts';
 import {financeService} from '../lib/finance.ts';
 import {template} from '../lib/schedule.ts';
 import {bomScenario} from '../tests/fixtures/finance-bom.ts';
+import {inventoryBom} from '../lib/finance-bom-inventory.ts';
 
 const root=resolve('.deploy/finance-bom-v7');
-const index=process.env.BOM_REVIEW_RUN??join(root,'latest-run.json');
-const port=Number(process.env.PORT??18767);
+const shared=process.argv.includes('--shared');
+const index=process.env.BOM_REVIEW_RUN??join(root,shared?'shared-materials-run.json':'latest-run.json');
+const port=Number(process.env.PORT??(shared?18768:18767));
 let run:{data:string;project:string;baseline:string;draft:string;credentials:string;port:number};
 if(process.argv.includes('--reuse')){
   run=JSON.parse(readFileSync(index,'utf8'));
@@ -28,6 +30,12 @@ if(process.argv.includes('--reuse')){
     const seed=finance.openSharedDraft(admin,project,{requestKey:'bom-seed',reason:'Seed BOM acceptance Case',snapshot:bomScenario()},context);
     finance.freeze(admin,project,seed.id,{requestKey:'bom-approve',reason:'Approve fixture baseline',revision:seed.revision,stateRevision:0},context);
     const draft=finance.openSharedDraft(admin,project,{requestKey:'bom-open',reason:'Open acceptance draft'},context);
+    if(shared){
+      const s=finance.get(admin,project,draft.id).snapshot,body={requestKey:'bom-shared-migration',reason:'Migrate isolated acceptance draft',
+        revision:draft.revision,effectivePeriod:{from:'year-1',to:'year-1'},changeSet:[{collection:'bomMigrate',review:inventoryBom(s).review}]};
+      const preview=finance.preview(admin,project,draft.id,body,true);
+      finance.save(admin,project,draft.id,{...body,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion},context);
+    }
     run={data,project,baseline:seed.id,draft:draft.id,credentials,port};
     writeFileSync(credentials,JSON.stringify({id:'admin',password},null,2)+'\n');
     writeFileSync(index,JSON.stringify(run,null,2)+'\n');

@@ -497,6 +497,7 @@ html:has(.fin-commercial-dialog.fin-commercial-scrollbar[open]) { scrollbar-gutt
   .fin-filters,.fin-metrics,.fin-projects { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .fin-chart canvas { height: 215px; }
   .fin-impact { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
+  #finance-workspace:has(.fin-back) #fin-impact-mount .fin-impact { position: static; width: 100%; }
   .fin-impact-body { max-height: 55dvh; }
   #finance-workspace .fin-dev-impact table { font-size: 12px; }
   #finance-workspace .fin-dev-impact :is(th,td) { padding-inline: 4px; overflow-wrap: normal; }

@@ -76,6 +76,52 @@ async function load(page,url){
   await page.getByRole('region',{name:'Product BOM',exact:true}).waitFor();
 }
 try{
+  for(const width of [1440,390])await withCase('shared-materials-'+width,async({draft,approved,newPage})=>{
+    const page=await newPage(width);await load(page,draft);await start(page);
+    await page.getByRole('button',{name:'Review shared quote migration'}).click();
+    await page.getByRole('heading',{name:'Review BOM changes'}).waitFor();await save(page);
+    await page.getByText('Saved · Revision 1',{exact:true}).waitFor();await page.reload();
+    await page.getByRole('button',{name:/By material/}).click();
+    assert.equal(await page.locator('[data-material]').count(),32);
+    const material=page.locator('[data-material]').filter({has:page.getByText('CLP-008',{exact:true})});
+    assert.match(await material.innerText(),/64,000 pieces/);
+    assert.match(await material.innerText(),/¥30,720.00/);
+    assert.match(await material.innerText(),/¥32,000.00/);
+    await material.locator('summary').click();
+    await material.getByRole('button',{name:width===390?/Locate EC-20/:/Locate FDM-20/}).click();
+    await page.locator('[data-bom-detail-row] [data-bom-field=price]').fill('0.58');await review(page);
+    const impact=await page.getByRole('region',{name:'Product cost impact'}).innerText();
+    for(const value of ['48,000','16,000','¥4,800.00','¥1,600.00'])assert.ok(impact.includes(value),impact);
+    await page.getByText('Project material spend change · ¥6,400.00').waitFor();
+    await save(page);await page.getByText('Saved · Revision 2',{exact:true}).waitFor();await page.reload();
+    await page.getByRole('button',{name:/By material/}).click();
+    assert.match(await material.innerText(),/¥37,120.00/);
+    await material.locator('summary').click();
+    await material.getByRole('button',{name:/Locate FDM-20/}).click();
+    await page.getByRole('button',{name:'Add BOM line'}).click();
+    const form=page.locator('#fin-bom-new-form');
+    const selection=await form.locator('[name=selection] option').filter({hasText:'CLP-008'}).getAttribute('value');
+    await form.locator('[name=selection]').selectOption(selection);
+    for(const [name,value] of [['position','additional-bracket'],['quantity','1'],['adjustment','0.02']])
+      await form.locator('[name='+name+']').fill(value);
+    await form.getByRole('button',{name:'Stage BOM line'}).click();await review(page);await save(page);
+    await page.getByText('Saved · Revision 3',{exact:true}).waitFor();await page.reload();
+    await page.getByRole('button',{name:/By material/}).click();
+    assert.match(await material.innerText(),/76,000 pieces/);
+    await load(page,approved);assert.match(await line(page,'CLP-008').innerText(),/0.48 CNY/);
+  });
+  await withCase('shared-material-parent-usage',async({draft,newPage})=>{
+    const page=await newPage();await load(page,draft);await start(page);
+    await page.getByRole('button',{name:'Review shared quote migration'}).click();
+    await page.getByRole('heading',{name:'Review BOM changes'}).waitFor();await save(page);
+    await page.getByText('Saved · Revision 1',{exact:true}).waitFor();
+    await edit(page,'CLP-008','quantity').fill('5');await review(page);
+    await page.getByText('Project material spend change · ¥6,000.00').waitFor();
+    await save(page);await page.getByText('Saved · Revision 2',{exact:true}).waitFor();await page.reload();
+    await page.getByRole('button',{name:/By material/}).click();
+    const m=page.locator('[data-material]').filter({has:page.getByText('CLP-008',{exact:true})});
+    assert.match(await m.innerText(),/76,000 pieces/);assert.match(await m.innerText(),/¥36,480.00/);
+  });
   for(const [width,theme] of [[1440,'light'],[390,'dark'],[1440,'dark'],[390,'light']]){
     await withCase('A1-A2-A3-A10-'+width+'-'+theme,async({run,path,draft,approved,newPage})=>{
       const page=await newPage(width,theme);
@@ -280,6 +326,18 @@ try{
         await page.locator('#fin-bom-unpriced').check();
         assert.equal(await rows(page).count(),1);
         assert.equal(await rows(page).first().getAttribute('data-part-number'),'FDM-LCD');
+        await start(page);await page.getByRole('button',{name:'Review shared quote migration'}).click();
+        await page.getByRole('heading',{name:'Review BOM changes'}).waitFor();await save(page);
+        await page.getByText('Saved · Revision 1',{exact:true}).waitFor();
+        await line(page,'FDM-LCD').getByRole('button',{name:'Details'}).click();
+        const supplier=page.locator('[data-bom-supply]');
+        await supplier.locator('[name=reference]').fill('Synthetic LCD quote');
+        await supplier.locator('[name=amount]').fill('26500');await supplier.locator('[name=basis]').fill('1000');
+        await supplier.locator('[name=currency]').selectOption('USD');
+        await supplier.getByRole('button',{name:'Stage supplier quote'}).click();
+        await review(page);await save(page);await page.getByText('Saved · Revision 2',{exact:true}).waitFor();
+        await page.reload();await page.getByRole('heading',{name:'Project cost overview'}).waitFor();
+        assert.equal((await cards(page))[0],'¥323.10');
       }
     }
   });
