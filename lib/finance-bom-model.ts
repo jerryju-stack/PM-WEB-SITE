@@ -1,16 +1,20 @@
 import {invalid} from './contracts.ts';
+import {createHash} from 'node:crypto';
 import type {FinanceSnapshot,FixedDecimal} from './finance-contracts.ts';
 import {financeKey,fixedDecimal} from './finance-contracts.ts';
 import {Decimal} from './finance-decimal.ts';
 import type {BusinessInput} from './finance-business.ts';
 
-export type Material={key:string;catalog:string;part:string|null;name:string|null;spec:string|null;unit:string;external:string|null};
+export type Material={key:string;catalog:string;part:string|null;name:string|null;spec:string|null;unit:string;external:{system:string;client:string;part:string}|null};
 export type PurchaseQuote={key:string;series:string;revision:number;material:string;condition:string;period:string;supplier:string|null;
   source:string;currency:string;amount:FixedDecimal;basis:string;priceUnit:string;baseQuantity:string;from:string;to:string|null};
 export type Selection={key:string;material:string;condition:string;period:string;quote:string};
 export type Usage={key:string;material:string;parentMaterial:string|null;product:string;market:string|null;period:string;
   selection:string|null;priceKey:string;source:string;reason:string};
 export type MaterialBom={fingerprint:string;materials:Material[];quotes:PurchaseQuote[];selections:Selection[];usages:Usage[]};
+
+export const bomFingerprint=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value,(_,v)=>
+  v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0)):v)).digest('hex');
 
 export function validateMaterialBom(s:FinanceSnapshot,model:MaterialBom){
   if(!model||!/^[a-f\d]{64}$/.test(model.fingerprint))invalid('Invalid BOM migration fingerprint.');
@@ -48,6 +52,7 @@ export function validateMaterialBom(s:FinanceSnapshot,model:MaterialBom){
   return model;
 }
 
+const projectedPrices=new WeakMap<BusinessInput,Decimal>();
 export function selectedPriceRows(s:FinanceSnapshot,stored:BusinessInput[]):BusinessInput[]{
   if(!s.materialBom)return stored;
   const model=s.materialBom,quotes=new Map(model.quotes.map(r=>[r.key,r])),selections=new Map(model.selections.map(r=>[r.key,r]));
@@ -56,13 +61,13 @@ export function selectedPriceRows(s:FinanceSnapshot,stored:BusinessInput[]):Busi
     const anchor=anchors.get(u.key),sel=u.selection&&selections.get(u.selection),q=sel&&quotes.get(sel.quote);
     if(!anchor||!q||!sel)return [];
     const unit=Decimal.from(q.amount).div(Decimal.from(q.baseQuantity));
-    return [{...anchor,key:u.priceKey,metricKey:'p08.part_price',currency:q.currency,sourceKey:q.source,
+    const price:BusinessInput={...anchor,key:u.priceKey,metricKey:'p08.part_price',currency:q.currency,sourceKey:q.source,
       unit:q.currency+'/part',valueKind:'unit_price' as const,value:{coefficient:BigInt(unit.text(12).replace('.','')).toString(),scale:12},
       conversion:{...anchor.conversion,businessField:'part_price' as const,selectionKey:sel.key,quoteAmount:q.amount,
-        baseQuantity:q.baseQuantity,referenceOnly:true}}];
+        baseQuantity:q.baseQuantity,referenceOnly:true}};
+    projectedPrices.set(price,unit);
+    return [price];
   });
   return [...stored,...projected];
 }
-export const originalUnitPrice=(row:BusinessInput)=>row.conversion.selectionKey?
-  Decimal.from(row.conversion.quoteAmount as FixedDecimal).div(Decimal.from(String(row.conversion.baseQuantity))):Decimal.from(row.value);
-
+export const originalUnitPrice=(row:BusinessInput)=>projectedPrices.get(row)??Decimal.from(row.value);

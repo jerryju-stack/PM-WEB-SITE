@@ -10,7 +10,7 @@ import type {FinanceTimings} from './finance-performance.ts';
 export const reviewedTemplateSha='15209409788e23a98f506d4997f3450f94da4d176fa14a16a8e281de3bd14591';
 export const hasReviewedTemplate=(snapshot:FinanceSnapshot)=>snapshot.sources.some(row=>row.fingerprint===reviewedTemplateSha);
 
-export function* reviewedAttachmentFiles(store:Store,project:string,hashes:readonly string[],timings?:FinanceTimings) {
+export function* reviewedAttachmentFiles(store:Pick<Store,'db'|'directory'>,project:string,hashes:readonly string[],timings?:FinanceTimings) {
   const attachments=timeFinance(timings,'attachment_index',()=>store.db.prepare('SELECT a.id,a.size,a.sha256 FROM attachments a JOIN tasks t ON t.id=a.task_id '+
     'WHERE t.project_id=? AND t.archived=0 AND a.sha256 IN ('+hashes.map(()=>'?').join(',')+') ORDER BY a.size,a.id').all(project,...hashes));
   for(const item of attachments){
@@ -21,7 +21,7 @@ export function* reviewedAttachmentFiles(store:Store,project:string,hashes:reado
   }
 }
 
-export function reviewedFinanceAttachment(store:Store,project:string,hashes:readonly string[],cached?:{path:string;modified:number;changed:number;sha:string},
+export function reviewedFinanceAttachment(store:Pick<Store,'db'|'directory'>,project:string,hashes:readonly string[],cached?:{path:string;modified:number;changed:number;sha:string},
   timings?:FinanceTimings) {
   for(const identity of reviewedAttachmentFiles(store,project,hashes,timings)){
     if(cached?.path===identity.path&&cached.modified===identity.modified&&cached.changed===identity.changed&&cached.sha===identity.sha){

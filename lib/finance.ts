@@ -234,6 +234,8 @@ export function financeService(store:Store) {
     return changes;
   }
   function protectStructuredInputs(before:FinanceSnapshot|null,after:FinanceSnapshot) {
+    if(before?.policy.rules.materialBomEntry==='shared'&&!before.materialBom&&
+      (after.policy.rules.materialBomEntry!=='shared'||after.inputs.some(i=>i.module==='bom')))invalid('Use BOM commands to create material usages and quotes.');
     if(before?.materialBom||after.materialBom){
       const protectedBom=(s:FinanceSnapshot|null)=>({model:s?.materialBom??null,inputs:s?.inputs.filter(row=>row.module==='bom')??[],
         sources:s?.sources.filter(row=>s.materialBom?.quotes.some(q=>q.source===row.key)||s.inputs.some(i=>i.module==='bom'&&i.sourceKey===row.key))??[]});
@@ -245,7 +247,7 @@ export function financeService(store:Store) {
     if(financeDigest(protectedRows(before))!==financeDigest(protectedRows(after)))invalid('Use revision-bound business source changes to write these records.');
   }
   function authorizeMaterialCommand(live:any,p:string,raw:unknown) {
-    if(Array.isArray(raw)&&raw.some(c=>['bomMigrate','bomQuote','bomUsage'].includes(c?.collection))){
+    if(Array.isArray(raw)&&raw.some(c=>['bomMigrate','bomQuote','bomSelect','bomUsage','bomSupply'].includes(c?.collection))){
       authorize(live,p,'financePreview');authorize(live,p,'financeBomEdit');
     }
   }
@@ -392,7 +394,7 @@ export function financeService(store:Store) {
     return parentId?financeSnapshot({...snapshot(p,parentId),name},50000):financeSnapshot({
       name,currency:'CNY',currencyScale:2,basis:'website',asOf:new Date().toISOString().slice(0,10),
       dictionaryVersion:'P01.1',calculationVersion:FINANCE_CALCULATION_VERSION,
-      policy:{currencyScales:{CNY:2},cashFlowOriginPeriod:'year-0',rounding:'half_away_from_zero',rules:{model:'manufacturing'}},
+      policy:{currencyScales:{CNY:2},cashFlowOriginPeriod:'year-0',rounding:'half_away_from_zero',rules:{model:'manufacturing',materialBomEntry:'shared'}},
       periods:[{key:'year-0',label:'Year 0',metadata:{ordinal:0}}],
       products:[],markets:[],lines:[],inputs:[],sources:[],events:[]
     });
@@ -536,7 +538,7 @@ export function financeService(store:Store) {
       authorizeDevelopmentCommitments(live,p,body.changeSet);
       const annual=authorizeCommercialSchedule(live,p,body.changeSet);
       const receivable=authorizeReceivableTerms(live,p,body.changeSet);
-      if(annual||receivable||v.status==='draft'||Array.isArray(body.changeSet)&&body.changeSet.some((c:any)=>['bomQuote','bomUsage','bomMigrate'].includes(c?.collection)))writableDraft(v);
+      if(annual||receivable||v.status==='draft'||Array.isArray(body.changeSet)&&body.changeSet.some((c:any)=>['bomQuote','bomSelect','bomUsage','bomSupply','bomMigrate'].includes(c?.collection)))writableDraft(v);
       const manufacturing=authorizeOperationsCommand(live,p,body.changeSet);
       revision(v,body.revision);
       const {source:before,calculation:beforeCalculation}=timeFinance(timings,'preview_saved_case',()=>calculated(p,id,v.revision));

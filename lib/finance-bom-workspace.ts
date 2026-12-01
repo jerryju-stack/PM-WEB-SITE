@@ -5,8 +5,7 @@ import {fixedDecimal} from './finance-contracts.ts';
 import type {FinanceSnapshot,FinanceSource} from './finance-contracts.ts';
 import {invalid} from './contracts.ts';
 import {Decimal,ZERO,sum} from './finance-decimal.ts';
-import {originalUnitPrice} from './finance-bom-model.ts';
-import {bomFingerprint} from './finance-bom-inventory.ts';
+import {bomFingerprint,originalUnitPrice} from './finance-bom-model.ts';
 
 const scopeKey=(product:string,market:string|null,period:string)=>JSON.stringify([product,market,period]);
 const exact=(output:CalculationOutput|undefined)=>output?.exact?
@@ -216,13 +215,16 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
     const legacyId=!archived(snapshot)&&meta?.partNumber&&meta.partUnit&&legacyCatalog.get(scope)?.size===1?'material-'+businessSlug(scope):null;
     const field=toFields(price),sharedQuote=q&&field&&sel?{...field,key:sel.key,value:q.amount,readOnly:false}:null;
     return {...row,qty:amount(qty),rate:amount(rate),cost:cost?.text(Math.max(scale,12))??null,
+      confirmedUnit:typeof meta?.partUnit==='string'?meta.partUnit:null,
       material:use?.material??legacyId,sharedQuote,baseQuantity:q?.baseQuantity??'1',basis:q?.basis??'1',priceUnit:q?.priceUnit??row.unit,
       quantity:toFields(quantity),price:field,adjustment:toFields(adjustment),tooling:toFields(tooling),usage:usage.get(row.id)??[]};
   });
   const groups=new Map<string,typeof items>();
   for(const item of items)append(groups,item.material??item.id,item);
+  const exactLines=new Map(lines.map(l=>[l.id,l]));
   const materials=[...groups].map(([key,group])=>{
     let demand=ZERO,purchase=ZERO,directSpend=ZERO;
+    let hasDemand=false,hasPurchase=false,hasDirect=false;
     const issues=new Set<string>(),prices=new Set<string>();
     for(const line of group){
       if(!line.material)issues.add('Unconfirmed material or unit');
@@ -232,17 +234,21 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
       if(line.costIssue)issues.add(line.costIssue);
       for(const u of line.usage){
         if(u.demand!==null){
-          const count=Decimal.from(u.demand);demand=demand.add(count);
-          const source=line.sharedQuote??line.price;
-          if(source&&line.rate)purchase=purchase.add(count.mul(Decimal.from(source.value)).div(Decimal.from(line.baseQuantity)).mul(Decimal.from(line.rate)));
+          const raw=exactLines.get(line.id)!;
+          const count=raw.qty&&u.volume!==null?raw.qty.mul(Decimal.from(u.volume)):Decimal.from(u.demand);
+          hasDemand=true;demand=demand.add(count);
+          if(raw.price&&raw.rate){hasPurchase=true;purchase=purchase.add(count.mul(originalUnitPrice(raw.price)).mul(raw.rate));}
         }
-        if(u.volume!==null&&line.cost!==null)directSpend=directSpend.add(Decimal.from(u.volume).mul(Decimal.from(line.cost)));
+        const cost=exactLines.get(line.id)!.cost;
+        if(u.volume!==null&&cost){hasDirect=true;directSpend=directSpend.add(Decimal.from(u.volume).mul(cost));}
       }
     }
-    return {key,part:group[0].part,unit:group[0].unit,priceCount:prices.size,demand:amount(demand)!,purchase:money(purchase)!,direct:money(directSpend)!,
+    return {key,part:group[0].part,unit:group[0].confirmedUnit??'unit pending',priceCount:prices.size,demand:hasDemand?amount(demand):null,purchase:hasPurchase?money(purchase):null,direct:hasDirect?money(directSpend):null,
       issues:[...issues],lines:group.map(l=>l.id)};
   });
-  return {currency,scale,periods,markets,rates,materials,shared:!!model,
+  const quoteHistory=model?.selections.map(s=>({selection:s.key,active:s.quote,revisions:model.quotes.filter(q=>q.material===s.material&&q.condition===s.condition&&q.period===s.period)
+    .map(q=>({key:q.key,revision:q.revision,currency:q.currency,amount:q.amount,basis:q.basis,unit:q.priceUnit}))}))??[];
+  return {currency,scale,periods,markets,rates,materials,quoteHistory,shared:!!model,
     migrationFingerprint:!model&&!archived(snapshot)?bomFingerprint(snapshot):null,
     metrics:{piece:money(ratio(direct,pieces)),tooling:toolingIssues.size?null:money(knownTooling),ratio:percent(direct,sales),
       delta:money(baseline&&pieces&&direct&&before?direct.sub(before):null),direct:money(direct),sales:money(sales),pieces:amount(pieces),

@@ -239,6 +239,8 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
   try{
     old.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     old.exec('DROP TRIGGER bom_usage_anchor');
+    old.exec('DROP TRIGGER finance_bom_fingerprint_guard');
+    old.exec('DROP TRIGGER bom_projected_price_INSERT; DROP TRIGGER bom_projected_price_UPDATE');
     for(const table of financeTables.filter(t=>t.startsWith('finance_bom_')).reverse())old.exec('DROP TABLE '+table);
     old.exec('ALTER TABLE finance_versions DROP COLUMN bom_fingerprint');
     for(const row of old.prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND

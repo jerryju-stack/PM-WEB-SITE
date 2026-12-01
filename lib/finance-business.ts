@@ -175,7 +175,7 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   if(!['commercial','bom','factory'].includes(String(type)))invalid('Unknown business record type.');
   if(!archived(s)&&s.policy.rules.model!=='manufacturing')invalid('Business inputs require a manufacturing forecast.');
   const recordFields=['collection','recordType','productKey','marketKey','reference','partNumber','assetKey','currency','values'];
-  if(type==='bom')recordFields.push('partName','supplier','partUnit','toolingCurrency');
+  if(type==='bom')recordFields.push('partName','supplier','partUnit','toolingCurrency','partSystem','specification','procurementScope');
   if(s.materialBom&&type==='bom')recordFields.push('position');
   if(Object.keys(raw).some(key=>!recordFields.includes(key)))invalid('Unknown business record field.');
   if(archived(s)&&type!=='bom')invalid('Use the mapped source rows to edit archived commercial and factory schedules.');
@@ -209,7 +209,7 @@ export function addBusinessRecord(s:FinanceSnapshot,raw:Record<string,unknown>,p
   const toolingCurrency=String(raw.toolingCurrency??currency);
   if(!Object.hasOwn(s.policy.currencyScales,toolingCurrency))invalid('Select a configured tooling currency.');
   const partMetadata:Record<string,unknown>={partNumber:part,archiveContribution:'0',...(assetKey?{toolingAssetKey:assetKey}:{})};
-  for(const field of ['partName','supplier','partUnit']){
+  for(const field of ['partName','supplier','partUnit','partSystem','specification','procurementScope']){
     const value=raw[field];
     if(value===undefined)continue;
     if(typeof value!=='string'||value.trim().length>(field==='partUnit'?30:120))return invalid('Enter a valid BOM '+field+'.');

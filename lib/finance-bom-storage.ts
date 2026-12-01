@@ -25,6 +25,7 @@ export function createMaterialSchema(db:DatabaseSync){
   table('materials',[col('catalog'),col('part'),col('unit')],['CHECK(catalog IS NOT NULL AND unit IS NOT NULL)','UNIQUE('+scope+',catalog,part)']);
   const common=[col('material'),col('condition'),col('period')],quoteScope='stable_key,material,condition,period';
   table('quotes',[...common,col('source'),col('series'),col('revision'),col('base_qty','baseQuantity'),col('valid_from','from'),col('valid_to','to')],[
+    "CHECK(base_qty NOT GLOB '*[^0-9.]*' AND base_qty NOT GLOB '*.*.*' AND base_qty GLOB '[0-9]*' AND json_type(record,'$.revision')='integer' AND CAST(revision AS INTEGER)>0)",
     'CHECK(material IS NOT NULL AND condition IS NOT NULL AND period IS NOT NULL AND source IS NOT NULL AND base_qty IS NOT NULL AND CAST(base_qty AS REAL)>0 AND valid_from IS NOT NULL AND (valid_to IS NULL OR valid_to>=valid_from))',
     'UNIQUE('+scope+','+quoteScope+')','UNIQUE('+scope+',series,revision)',fk('material','bom_materials'),fk('period','periods'),fk('source','sources')]);
   table('selections',[...common,col('quote')],['CHECK(quote IS NOT NULL AND material IS NOT NULL AND condition IS NOT NULL AND period IS NOT NULL)',
@@ -34,6 +35,15 @@ export function createMaterialSchema(db:DatabaseSync){
     fk('material','bom_materials'),fk('parent','bom_materials'),fk('product','products'),fk('market','markets'),fk('period','periods'),fk('source','sources'),
     fk('selection,material,period','bom_selections','stable_key,material,period')]);
   db.exec('CREATE INDEX finance_usage_material ON finance_bom_usages(project_id,version_id,material)');
+  db.exec(`CREATE TRIGGER finance_bom_fingerprint_guard BEFORE UPDATE OF bom_fingerprint ON finance_versions
+    WHEN OLD.bom_fingerprint IS NOT NEW.bom_fingerprint AND (OLD.draft_access<>'shared' OR OLD.bom_fingerprint IS NOT NULL)
+    BEGIN SELECT RAISE(ABORT,'Immutable migration evidence'); END;`);
+  for(const op of ['INSERT','UPDATE']){
+    db.exec(`CREATE TRIGGER bom_projected_price_${op} BEFORE ${op} ON finance_inputs
+      WHEN NEW.metric_key='p08.part_price' AND EXISTS(SELECT 1 FROM finance_versions WHERE
+        project_id=NEW.project_id AND id=NEW.version_id AND bom_fingerprint IS NOT NULL)
+      BEGIN SELECT RAISE(ABORT,'Material prices are read-only quote projections'); END`);
+  }
   db.exec(`CREATE TRIGGER bom_usage_period BEFORE INSERT ON finance_bom_usages WHEN NOT EXISTS (
       SELECT 1 FROM finance_inputs i LEFT JOIN finance_bom_selections s ON
         (s.project_id,s.version_id,s.stable_key)=(NEW.project_id,NEW.version_id,NEW.selection)
@@ -60,4 +70,3 @@ export function writeMaterialBom(db:DatabaseSync,p:string,id:string,bom:Material
     for(const row of bom[c])insert.run(p,id,row.key,JSON.stringify(row));
   }
 }
-

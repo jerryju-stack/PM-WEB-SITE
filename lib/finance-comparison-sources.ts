@@ -48,7 +48,7 @@ function inScope(location:Locator,scope:ComparisonScope){
 export function financeSourceIndex(snapshot:FinanceSnapshot){
   const inputs=new Map(snapshot.inputs.map(row=>[row.key,row])),events=new Map(snapshot.events.map(row=>[row.key,row])),
     sources=new Map(snapshot.sources.map(row=>[row.key,row]));
-  if(archived(snapshot))for(const row of businessInputs(snapshot))if(!inputs.has(row.key))inputs.set(row.key,row);
+  if(archived(snapshot)||snapshot.materialBom)for(const row of businessInputs(snapshot))if(!inputs.has(row.key))inputs.set(row.key,row);
   const bySource=new Map<string,FinanceInput>();
   for(const row of snapshot.inputs)if(!bySource.has(row.sourceKey))bySource.set(row.sourceKey,row);
 

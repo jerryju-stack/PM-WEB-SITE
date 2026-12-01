@@ -59,7 +59,7 @@ function workbookComponents(bytes:Buffer){
   return rows;
 }
 
-export function sourceBomComponents(store:Store,project:string,snapshot:FinanceSnapshot,period:string|undefined):Component[] {
+export function sourceBomComponents(store:Pick<Store,'db'|'directory'>,project:string,snapshot:FinanceSnapshot,period:string|undefined):Component[] {
   if(!reviewedBom(snapshot,period))return [];
   const attachment=reviewedFinanceAttachment(store,project,evidenceHashes,cached);
   if(!attachment)return [];

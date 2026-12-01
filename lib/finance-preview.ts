@@ -14,7 +14,8 @@ import {applyReceivableChange} from './finance-receivable-terms.ts';
 import {applyBudgetChange,budgetAction,hasBudgetExecution,isBudgetEvent} from './finance-budget.ts';
 import {applyCommercialYears} from './finance-commercial-years.ts';
 import {applyCommercialDemands,applyCommercialScopes} from './finance-commercial-demand.ts';
-import {addMaterialUsage,changeMaterialQuote,migrateMaterialBom,registerNewMaterial} from './finance-bom-commands.ts';
+import {addMaterialUsage,changeMaterialQuote,migrateMaterialBom,registerNewMaterial,supplyMaterialQuote} from './finance-bom-commands.ts';
+import {bomFingerprint} from './finance-bom-model.ts';
 
 export type FinanceChange={collection:'inputs'|'events';key:string;value:FixedDecimal};
 export type EffectivePeriod={from:string;to:string};
@@ -114,7 +115,7 @@ export function applyFinanceChanges(before:FinanceSnapshot,raw:unknown,effective
       fields.push({collection:'bomMigrate',metricKey:'p08.part_quantity',key:'bom-migration',period:selected[0],before:null,after:null});
       continue;
     }
-    if(change.collection==='bomQuote'){
+    if(change.collection==='bomQuote'||change.collection==='bomSelect'){
       if(seen.has(change.key))invalid('Duplicate shared quote change.');
       seen.add(change.key);fields.push(changeMaterialQuote(candidate,change,selected));business=undefined;continue;
     }
@@ -122,6 +123,9 @@ export function applyFinanceChanges(before:FinanceSnapshot,raw:unknown,effective
       if(!selected.includes(change.periodKey))invalid('Usage outside the effective period.');
       for(const row of addMaterialUsage(candidate,change,change.periodKey))recordField(row,null,row.value,null);
       business=undefined;addTooling=undefined;continue;
+    }
+    if(change.collection==='bomSupply'){
+      fields.push(supplyMaterialQuote(candidate,change,selected));business=undefined;continue;
     }
     if(change.collection==='development'){
       const apply=change.action==='commitment'?applyDevelopmentCommitment:applyDevelopmentChange;
@@ -139,6 +143,9 @@ export function applyFinanceChanges(before:FinanceSnapshot,raw:unknown,effective
     if(change.collection==='business'){
       const {periodKey,...record}=change;
       if(periodKey!==undefined&&(change.recordType!=='bom'||!selected.includes(periodKey)))invalid('BOM record period is outside the effective range.');
+      if(change.recordType==='bom'&&!candidate.materialBom&&candidate.policy.rules.materialBomEntry==='shared'){
+        migrateMaterialBom(candidate,{fingerprint:bomFingerprint(candidate),decisions:{}});
+      }
       const added=addBusinessRecord(candidate,record,periodKey===undefined?selected:[periodKey]);
       if(candidate.materialBom&&change.recordType==='bom')registerNewMaterial(candidate,added);
       for(const row of added){seen.add('inputs:'+row.key);recordField(row,null,row.value,null);}
