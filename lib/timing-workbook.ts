@@ -1,3 +1,5 @@
+import {readV3} from './timing-v3-input.ts';
+import type {TimingData} from './schedule.ts';
 import {taskIndex} from './task-index.ts';
 import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
@@ -15,7 +17,7 @@ export function orderedTasks(tasks:Task[]){
  const result=taskIndex(tasks).rows(undefined,1);if(result.length!==tasks.length)throw Error('计划存在无法表示的层级');return result;
 }
 const sign=(key:string,value:string)=>createHmac('sha256',key).update(value).digest('base64url');
-export type WorkbookSource={format:1;projectId:string;revision:number;projectVersion:number;versionId:string;statusDate:string;token:string};
+export type WorkbookSource={format:1;policy?:TimingData['policy'];projectId:string;revision:number;projectVersion:number;versionId:string;statusDate:string;token:string};
 export function exportWorkbook(plan:PlanSnapshot,version:TimingVersion|null,key:string){
  const rows=orderedTasks(plan.tasks);if(rows.length>CAPACITY)throw Object.assign(Error(`原模板计算容量为 ${CAPACITY} 项；本计划 ${rows.length} 项，无法无损导出。未截断任务。`),{status:400});
  if(rows.some(r=>r.depth>3))throw Object.assign(Error('原模板仅支持三级任务，无法无损导出更深层级。'),{status:400});
@@ -100,7 +102,7 @@ export function exportWorkbook(plan:PlanSnapshot,version:TimingVersion|null,key:
  putPart(parts,'docProps/custom.xml',`<?xml version="1.0" encoding="UTF-8"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="ProjectStationTiming"><vt:lpwstr>${xml(JSON.stringify(source))}</vt:lpwstr></property></Properties>`);
  return {buffer:pack(parts),source};
 }
-export type InputRow={row:number;wbs:string;title:string;owner:string;start:string|null;end:string|null;progress:number;predecessors:string[];kind:'task'|'milestone';operation:string;identity?:string;raw:Record<string,any>};
+export type InputRow={actualStart?:string|null;actualEnd?:string|null;source?:Task['source'];row:number;wbs:string;title:string;owner:string;start:string|null;end:string|null;progress:number;predecessors:string[];kind:'task'|'milestone';operation:string;identity?:string;raw:Record<string,any>};
 export type InputIssue={sheet:string;row:number;field:string;message:string};
 export function readWorkbook(data:Buffer,key:string){
  const issues:InputIssue[]=[],rows:InputRow[]=[];let parts:ReturnType<typeof unpack>;
@@ -116,6 +118,13 @@ export function readWorkbook(data:Buffer,key:string){
  for(const link of sourceXml.matchAll(/<hyperlink\b([^>]*?)\/>/g)){
   const token=attr(link[1],'tooltip'),m=/^PS1\.([\w-]+)\.([\w-]+)$/.exec(token);if(!m||!source||sign(key,m[1])!==m[2])continue;
   try{const payload=JSON.parse(Buffer.from(m[1],'base64url').toString());if(payload.projectId===source.projectId&&payload.source===source.token)identities.set(attr(link[1],'ref'),payload.id);}catch{}
+ }
+ const headerRow=Number([...map.values()].find(c=>c.value==='WBS')?.ref.replace(/\D/g,''))||9;
+ const v3=sheets.some(s=>s['@name']==='5252执行明细')||[...map.values()].some(c=>c.value==='实际结束'||c.value==='计划开始');
+ if(v3) {
+   const parsed=readV3(parts,map,headerRow,source,identities);
+   if(['1','true'].includes(book?.workbookPr?.['@date1904']))parsed.issues.push({sheet:'任务编辑',row:headerRow,field:'日期系统',message:'请使用 1900 日期系统'});
+   return parsed;
  }
  const rowNumbers=[...new Set([...map.keys()].map(r=>+r.replace(/\D/g,'')).filter(r=>r>=10))].sort((a,b)=>a-b);
  const issue=(row:number,field:string,message:string)=>issues.push({sheet:'任务编辑',row,field,message});

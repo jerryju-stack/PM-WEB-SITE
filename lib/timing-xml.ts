@@ -18,9 +18,24 @@ export const col=(n:number):string=>n?col(Math.floor((n-1)/26))+String.fromCharC
 export const colNum=(s:string)=>[...s.replaceAll('$','')].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
 export type Cell={ref:string;attrs:string;formula?:string;value:string|number;raw:string};
 export function strings(parts:Record<string,Uint8Array>){const doc=parser.parse(textPart(parts,'xl/sharedStrings.xml'));return list(doc?.sst?.si).map(v=>typeof v==='string'?v:v.t!==undefined?String(v.t?.['#text']??v.t):list(v.r).map(r=>r.t?.['#text']??r.t??'').join(''));}
+export function sheetParts(parts:Record<string,Uint8Array>) {
+ const book=parser.parse(textPart(parts,'xl/workbook.xml')).workbook;
+ const rels=list(parser.parse(textPart(parts,'xl/_rels/workbook.xml.rels')).Relationships.Relationship);
+ return new Map<string,string>(list(book.sheets.sheet).map(sheet=>{
+   const target=rels.find(r=>r['@Id']===sheet['@r:id'])?.['@Target'];
+   if(typeof target!=='string')throw Error('工作表关系无效');
+   return [sheet['@name'],target.startsWith('/')?target.slice(1):'xl/'+target.replace(/^\.\//,'')];
+ }));
+}
+export function worksheetXml(source:string) {
+ return source.replace(/<(\/?)(\w+):worksheet\b[^>]*>/g,(tag,slash,prefix)=>{
+   if(slash)return '</worksheet>';
+   return tag.replace('<'+prefix+':worksheet','<worksheet').replace('xmlns:'+prefix+'=','xmlns=');
+ }).replace(/<(\/?)x:/g,'<$1');
+}
 export function cells(source:string,ss:string[]=[]){
  const out=new Map<string,Cell>(),masters=new Map<string,{ref:string;f:string}>();
- for(const m of source.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
+ for(const m of worksheetXml(source).matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
   const ref=attr(m[1],'r'),body=m[2]??'',f=/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/.exec(body),v=unxml(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body)?.[1]??'');
   const type=attr(m[1],'t');let value:string|number=type==='s'?ss[+v]??'':type==='inlineStr'?[...body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(x=>unxml(x[1])).join(''):v!==''&&!['str','e'].includes(type)?Number(v):v;
   let formula=f?.[2]===undefined?undefined:unxml(f[2]);
