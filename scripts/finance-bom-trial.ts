@@ -23,7 +23,7 @@ try{
   }else if(s.materialBom){
     console.log(JSON.stringify({directory,mode:'already migrated',fingerprint:s.materialBom.fingerprint,revision:saved.revision}));
   }else{
-    const inventory=inventoryBom(s,decisions?JSON.parse(readFileSync(decisions,'utf8')):undefined);
+    const inventory=inventoryBom(s,decisions?JSON.parse(readFileSync(decisions,'utf8').replace(/^\uFEFF/,'')):undefined);
     const context={actorId:actor.uid,actorUid:actor.uid,actorName:actor.name,requestId:'bom-local-trial'};
     const body={requestKey:'migration-'+inventory.fingerprint,reason:'Reviewed local BOM migration',revision:saved.revision,
       effectivePeriod:{from:s.periods.find(p=>p.metadata.ordinal===0)!.key,to:[...s.periods].sort((a,b)=>Number(b.metadata.ordinal)-Number(a.metadata.ordinal))[0].key},

@@ -12,13 +12,15 @@ const db=new DatabaseSync(path,{readOnly:true});
 try{
   db.exec('PRAGMA query_only=ON; BEGIN');
   const schema=db.prepare('SELECT max(version) AS version FROM schema_migrations').get()?.version;
-  const versions=Number(schema)>=11?db.prepare('SELECT project_id,id,status,revision FROM finance_versions ORDER BY project_id,id').all():[];
+  const versions=Number(schema)>=11?db.prepare('SELECT project_id,id,parent_id,status,revision FROM finance_versions ORDER BY project_id,id').all():[];
   if(!id)console.log(JSON.stringify({schema,versions},null,2));
   else{
     const version=versions.find(v=>v.id===id);
     if(!version)throw Error('Case not found in this backup');
     const snapshot=readFinanceSnapshot(db,String(version.project_id),id);
-    const inventory=inventoryBom(snapshot,decisionFile?JSON.parse(readFileSync(decisionFile,'utf8')):undefined);
+    const parent=versions.find(v=>v.id===version.parent_id&&v.project_id===version.project_id&&v.status==='frozen');
+    const inventory=inventoryBom(snapshot,decisionFile?JSON.parse(readFileSync(decisionFile,'utf8').replace(/^\uFEFF/,'')):undefined,
+      parent?readFinanceSnapshot(db,String(parent.project_id),String(parent.id)):undefined);
     const archive=sourceBomComponents({db,directory:dirname(path)},String(version.project_id),snapshot,
       snapshot.periods.find(p=>p.metadata.ordinal===1)?.key);
     const attachmentRows=archive.map(row=>{

@@ -10,10 +10,15 @@ export type BomReview={fingerprint:string;decisions:Record<string,{material?:str
 const key=(prefix:string,...values:unknown[])=>prefix+'-'+businessSlug(JSON.stringify(values));
 const present=(v:unknown)=>typeof v==='string'&&v.trim()?v:null;
 
-export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
+export function inventoryBom(s:FinanceSnapshot,review?:BomReview,baseline?:FinanceSnapshot){
   const fingerprint=bomFingerprint(s);
   if(review&&(review.fingerprint!==fingerprint||!review.decisions))invalid('Review fingerprint changed. Inventory this Case again.');
-  const view=bomWorkspace(s,calculateFinance(s)),sources=new Map(s.sources.map(r=>[r.key,r])),inputs=new Map(businessInputs(s).map(r=>[r.key,r]));
+  const view=bomWorkspace(s,calculateFinance(s),baseline),sources=new Map(s.sources.map(r=>[r.key,r])),inputs=new Map(businessInputs(s).map(r=>[r.key,r]));
+  const groups=new Map<string,string[]>();
+  for(const input of inputs.values())if(input.module==='bom'){
+    const group=JSON.stringify([input.productKey,input.marketKey,input.periodKey,input.conversion.businessGroup]);
+    const list=groups.get(group)??[];list.push(input.key);groups.set(group,list);
+  }
   const persisted=new Set(s.inputs.map(r=>r.key));
   const rows=view.lines.map(line=>{
     const anchor=inputs.get((line.quantity??line.price??line.adjustment)!.key)!,meta=anchor.conversion;
@@ -28,16 +33,22 @@ export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
     const conversion=unit&&priceUnit===unit?ONE:priceUnit==='thousand pieces'&&unit==='pieces'?Decimal.from(1000):null;
     const baseQuantity=conversion&&/^\d+(\.\d{1,12})?$/.test(basis)?conversion.mul(Decimal.from(basis)):null;
     const unitPrice=amount&&baseQuantity?.n?Decimal.from(amount).div(baseQuantity):null;
-    const usage=line.usage,knownDemand=sum(usage.flatMap(u=>u.demand===null?[]:[Decimal.from(u.demand)]));
+    const usage=line.usage.map(u=>({...u,purchase:u.demand!==null&&unitPrice&&line.rate?Decimal.from(u.demand).mul(unitPrice).mul(Decimal.from(line.rate)).text(view.scale):null,
+      direct:u.volume!==null&&line.cost!==null?Decimal.from(u.volume).mul(Decimal.from(line.cost)).text(view.scale):null}));
+    const knownDemand=sum(usage.flatMap(u=>u.demand===null?[]:[Decimal.from(u.demand)]));
     const demand=usage.length&&usage.every(u=>u.demand!==null)?knownDemand:null;
     const rate=line.rate&&Decimal.from(line.rate);
     const purchase=demand&&unitPrice&&rate?demand.mul(unitPrice).mul(rate):null;
     const evidence=[line.quantity,line.price,line.adjustment,line.tooling].flatMap(f=>f?[{input:f.key,source:sources.get(f.source)!,stored:persisted.has(f.key)}]:[]);
+    const originals=(groups.get(line.id)??[]).map(k=>inputs.get(k)!).map(f=>({key:f.key,source:f.sourceKey,field:f.conversion.businessField,
+      value:f.value,currency:f.currency,unit:f.unit,part:f.conversion.partNumber??null,spec:f.conversion.specification??null,
+      baseUnit:f.conversion.partUnit??null,from:f.effectiveFrom,to:f.effectiveTo}));
+    const ambiguous=originals.some((f,i)=>f.field!=='tooling'&&originals.slice(0,i).some(o=>o.field===f.field));
     const decision=review?.decisions[anchor.key];
     if(decision&&(!present(decision.reason)||[decision.material,decision.purchase,decision.select].some(v=>v!==undefined&&!present(v))))invalid('Each review decision needs a target and business evidence.');
     return {key:anchor.key,product:line.product,market:line.market,period:line.period,group:meta.businessGroup,priceKey:price?.key??null,
       rawPart,name:present(meta.partName),unit,scheme,spec,supplier,reference,condition,procurementScope:present(meta.procurementScope),currency,priceUnit,basis,amount,baseQuantity:baseQuantity?.text(12)??null,
-      unitPrice:unitPrice?.exact()??null,adjustment:line.adjustment?.value??null,quantity:line.quantity?.value??null,asset:line.asset,evidence,usage,
+      unitPrice:unitPrice?.exact()??null,adjustment:line.adjustment?.value??null,quantity:line.quantity?.value??null,asset:line.asset,evidence,originals,ambiguous,usage,
       useFrom:anchor.effectiveFrom,useTo:anchor.effectiveTo,from:price?.effectiveFrom??anchor.effectiveFrom,to:price?price.effectiveTo:anchor.effectiveTo,
       demand:demand?.text(12)??null,knownDemand:knownDemand.text(12),purchase:purchase?.text(view.scale)??null,
       rate:line.rate,material:null as string|null,selection:null as string|null,selectedSource:null as string|null,materialReason:'',quoteReason:'',
@@ -48,7 +59,7 @@ export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
   for(const r of rows){
     const related=rows.filter(o=>o.rawPart!==null&&o.rawPart===r.rawPart&&o.scheme===r.scheme);
     r.candidates=related.map(o=>o.key);
-    if(r.decision?.defer){r.materialReason='Deferred by reviewer';continue;}
+    if(r.decision?.material==='defer'){r.materialReason='Material identity deferred by reviewer';continue;}
     if(r.decision?.material&&r.unit){
       const target=r.decision.material;
       if(target.startsWith('material-')){
@@ -62,6 +73,8 @@ export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
   }
   for(const r of rows){
     const purchaseScope=r.decision?.purchase??r.condition;
+    if(r.decision?.defer){r.quoteReason='Purchasing decision deferred by reviewer';continue;}
+    if(r.ambiguous){r.quoteReason='Multiple stored inputs occupy one legacy assembly field; verify original positions';continue;}
     if(!r.material||!purchaseScope||!r.reference||!r.quantity){r.quoteReason='Confirm identity, usage and procurement evidence';continue;}
     const uncertain=rows.filter(o=>o.material===r.material&&o.period===r.period&&o.supplier===r.supplier&&
       !o.decision?.purchase&&!o.procurementScope&&o.reference!==r.reference);
@@ -99,7 +112,13 @@ export function inventoryBom(s:FinanceSnapshot,review?:BomReview){
   const aggregates=s.inputs.filter(r=>['unit_material','cqa.cqa_full.unit_material','cqa.bom.landed_contribution'].includes(r.metricKey))
     .map(({key,sourceKey,metricKey,productKey,marketKey,periodKey,value,unit})=>({key,sourceKey,metricKey,productKey,marketKey,periodKey,value,unit}));
   const pending=rows.filter(r=>!r.material||!r.selection&&!r.pendingPrice);
-  return {fingerprint,kind:archived(s)?'archive':rows.length?'native':'summary',metrics:view.metrics,products:view.products,aggregates,rows,
+  const classified=rows.map(r=>({...r,materialDecision:!r.material?'pending':r.decision?.material?'reviewed':
+    rows.some(o=>o.key!==r.key&&o.material===r.material)?'linked':'independent',
+    purchaseDecision:r.pendingPrice?'missing':!r.selection?'pending':r.decision?.select||r.decision?.purchase?'reviewed':
+      rows.some(o=>o.key!==r.key&&o.selection===r.selection)?'shared':'independent'}));
+  const counts=(keys:string[])=>Object.fromEntries([...new Set(keys)].map(k=>[k,keys.filter(v=>v===k).length]));
+  return {fingerprint,kind:archived(s)?'archive':rows.length?'native':'summary',metrics:view.metrics,products:view.products,aggregates,rows:classified,
+    counts:{materials:counts(classified.map(r=>r.materialDecision)),quotes:counts(classified.map(r=>r.purchaseDecision))},
     unresolved:pending.length,review:{fingerprint,decisions:review?.decisions??{}},
     reviewTemplate:{fingerprint,decisions:Object.fromEntries(pending.map(r=>[r.key,{defer:true,reason:r.quoteReason||r.materialReason}]))}};
 }
