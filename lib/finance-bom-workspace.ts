@@ -149,7 +149,7 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
   const reportPeriod=new Map(report.periods.map((key,index)=>[key,index]));
   const plannedScopes=new Set(rows.filter(row=>row.module==='commercial').map(row=>JSON.stringify([row.productKey,row.periodKey])));
   const expand=assemblyExpansion(snapshot,basis),expandPrior=baseline&&assemblyExpansion(baseline,basis);
-  const assemblyScopes:AssemblyScope[]=[];
+  const assemblyScopes:AssemblyScope[]=[],scopeCosts:{product:string;market:string|null;period:string;volume:string|null;direct:string|null}[]=[];
   const productResults=products.map(product=>{
     const years=periods.flatMap(period=>{
       const forecast=report.products[product.key]?.periodic[reportPeriod.get(period.key)??-1];
@@ -176,7 +176,9 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
         }
         const spend=(cost:Decimal|null)=>volume?.n===0n?ZERO:cost&&volume?cost.mul(volume):null;
         if(!result&&volume?.n)for(const item of items)if(item.costIssue)issues.add(item.costIssue);
-        return {direct:result?spend(result.direct):material(items,volume),known:(result?spend(result.known):material(items,volume,true))??ZERO,
+        const direct=result?spend(result.direct):material(items,volume);
+        scopeCosts.push({product:product.key,market,period:period.key,volume:amount(volume),direct:money(direct)});
+        return {direct,known:(result?spend(result.known):material(items,volume,true))??ZERO,
           prior:priorResult?spend(priorResult.direct):material(applicable(priorScopes,product.key,market,period.key),volume)};
       });
       return [{key:period.key,pieces,sales:sales??(pieces?.n===0n?ZERO:null),direct:total(costs.map(row=>row.direct)),
@@ -219,8 +221,27 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
       specs.add(JSON.stringify([meta.specification,meta.partUnit]));legacyCatalog.set(k,specs);
     }
   }
+  const rootCosts=new Map<string,{spend:Decimal;pieces:Decimal;complete:boolean;unit:Decimal|null}>();
+  for(const {volume,result} of assemblyScopes){
+    const units=new Map<string,Decimal|null>();
+    for(const p of result.paths){
+      const prev=units.has(p.root)?units.get(p.root):ZERO;
+      units.set(p.root,prev&&p.direct?prev.add(p.direct):null);
+    }
+    for(const [key,unit] of units){
+      const cost=rootCosts.get(key)??{spend:ZERO,pieces:ZERO,complete:true,unit};
+      if(volume&&unit){cost.spend=cost.spend.add(volume.mul(unit));cost.pieces=cost.pieces.add(volume);}
+      else if(volume?.n!==0n)cost.complete=false;
+      rootCosts.set(key,cost);
+    }
+  }
   const items=lines.map(({qty,rate,cost,quantity,price,adjustment,tooling,...row})=>{
     const use=quantity&&uses.get(quantity.key),sel=use?.selection?chosen.get(use.selection):null,q=sel&&revisions.get(sel.quote);
+    const rootCost=quantity&&rootCosts.get(quantity.key);
+    if(rootCost){
+      cost=rootCost.complete?(rootCost.pieces.n?rootCost.spend.div(rootCost.pieces):rootCost.unit):null;
+      row.costIssue=cost?null:'Incomplete assembly cost';
+    }
     const meta=quantity?.conversion,scope=JSON.stringify([meta?.partSystem??'project-catalog',meta?.partNumber]);
     const legacyId=!archived(snapshot)&&meta?.partNumber&&meta.partUnit&&legacyCatalog.get(scope)?.size===1?'material-'+businessSlug(scope):null;
     const field=toFields(price),sharedQuote=q&&field&&sel?{...field,key:sel.key,value:q.amount,readOnly:false}:null;
@@ -261,7 +282,7 @@ export function bomWorkspace(snapshot:FinanceSnapshot,report:CalculationReport,b
   const expansion=expand&&model?assemblyView(model,assemblyScopes,scale):null;
   const byUsage=new Map(items.map(item=>[item.quantity?.key,item.id]));
   const assemblyMaterials=expansion?.materials.map(m=>({...m,lines:m.roots.flatMap(root=>byUsage.has(root)?[byUsage.get(root)!]:[])}));
-  return {currency,scale,periods,markets,rates,materials:assemblyMaterials??materials,quoteHistory,shared:!!model,
+  return {currency,scale,periods,markets,rates,scopeCosts,materials:assemblyMaterials??materials,quoteHistory,shared:!!model,
     structure:model?{revisions:model.assembly?.revisions??[],positions:model.assembly?.positions??[],bindings:model.assembly?.bindings??[],
       catalog:model.materials.map(m=>({key:m.key,part:m.part??m.key,unit:m.unit})),
       selections:model.selections.map(sel=>({...sel,amount:revisions.get(sel.quote)!.amount,currency:revisions.get(sel.quote)!.currency}))}:null,expansion,

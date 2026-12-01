@@ -24,8 +24,6 @@ export function assemblyView(model:MaterialBom,scopes:AssemblyScope[],scale:numb
       issues:[...new Set(rows.flatMap(r=>r.issue?[r.issue]:[]))],roots:[...new Set(rows.map(r=>r.root))]};
   });
   const purchase=paths.map(p=>p.purchase);
-  const costs=scopes.map(({product,market,period,volume,result})=>({product,market,period,volume:number(volume),
-    direct:times(result.direct,volume)?.text(scale)??null}));
-  return {materials,costs,purchase:complete(purchase)?.text(scale)??null,paths:paths.map(p=>({...p,engineering:number(p.engineering),procurement:number(p.procurement),
+  return {materials,purchase:complete(purchase)?.text(scale)??null,paths:paths.map(p=>({...p,engineering:number(p.engineering),procurement:number(p.procurement),
     parent:number(p.parent),purchase:p.purchase?.text(scale)??null,direct:p.direct?.text(scale)??null,perPiece:number(p.perPiece)}))};
 }

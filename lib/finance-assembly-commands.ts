@@ -61,6 +61,13 @@ export function changeAssembly(s:FinanceSnapshot,c:Record<string,unknown>,period
       }
     }
     bind(key,c.mode??selected?.mode??'buy',selected?.condition);
+  }else if(c.action==='createChild'){
+    fields(['position','base']);
+    const p=a.positions.find(p=>p.key===c.position);
+    if(!p||p.child||a.revisions.some(r=>r.key===key))return invalid('Select a component position and a new revision ID.');
+    const material=model.materials.find(m=>m.key===p.material)!;
+    a.revisions.push({key,definition:key,revision:1,material:p.material,unit:material.unit,base:String(c.base),source:p.source});
+    p.child=key;
   }else if(c.action==='bind'){
     fields(['usage','market','child','mode','condition']);
     bind(c.child===null?null:financeKey(c.child),c.mode,c.condition);

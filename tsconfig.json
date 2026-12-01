@@ -22,6 +22,7 @@
       "/finance-view.js": ["./src/finance-view.ts"],
       "/finance-impact.js": ["./src/finance-impact.ts"],
       "/finance-business-view.js": ["./src/finance-business-view.ts"],
+      "/finance-assembly-editor.js": ["./src/finance-assembly-editor.ts"],
       "/finance-bom.js": ["./src/finance-bom.ts"],
       "/finance-commercial-entry.js": ["./src/finance-commercial-entry.ts"],
       "/finance-commercial-grid.js": ["./src/finance-commercial-grid.ts"],

@@ -1,3 +1,14 @@
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {openStore} from '../lib/database.ts';
+import {financeService,financeDigest} from '../lib/finance.ts';
+import {verifyFinanceEvidence} from '../lib/finance-integrity.ts';
+import {backupSnapshot,restoreSnapshot} from '../lib/snapshots.ts';
+import {accountService} from '../lib/accounts.ts';
+import {policy} from '../lib/policy.ts';
+import {makeCommands,range} from './fixtures/finance-assemblies.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {calculateFinance} from '../lib/finance-calculation.ts';
@@ -71,4 +82,80 @@ test('B6 · path-local cycles, invalid references, missing unit and quote with k
   assert.equal(pending.metrics.knownDirect,'760.00');
   assert.throws(()=>apply(s,assembly('bind','other',{usage:k.ec,child:'foreign-case-rev',mode:'buy'})),/foreign-case-rev/);
   assert.throws(()=>apply(migrate(flatAssemblyFixture()),assembly('create','new',{usage:k.ec,move:[k.fdm]})),/flat position/);
+});
+test('B5 · future-period quote requires its own complete period and condition',()=>{
+  const flat=flatAssemblyFixture(),next='year-2';
+  flat.periods.push({key:next,label:'2028',metadata:{ordinal:2,calendarYear:2028}});
+  addBusinessRecord(flat,{collection:'business',recordType:'commercial',productKey:'fdm20',marketKey:'eu',currency:'CNY',reference:'Next forecast',
+    values:{vehicles:bomFixed('10'),configuration:bomFixed('1'),units_per_vehicle:bomFixed('1'),sales_price:bomFixed('800')}},[next]);
+  addBusinessRecord(flat,{collection:'business',recordType:'bom',productKey:'fdm20',marketKey:null,currency:'CNY',reference:'Fixture PO BRACKET',
+    supplier:'Fixture supplier',partNumber:'BRACKET',partUnit:'pieces',values:{part_quantity:bomFixed('2'),part_price:bomFixed('5'),landed_adjustment:bomFixed('0.10')}},[next]);
+  const flatBom=migrate(flat),s=apply(flatBom,...makeCommands(flatBom)),k=keys(s);
+  const root=s.materialBom!.usages.find(u=>u.material===k.bracket&&u.period===next)!;
+  const r=measure(s);assert.equal(r.metrics.direct,'1252.00');
+  s.materialBom!.assembly!.bindings.push({key:'future',usage:root.key,market:null,mode:'make',child:'bracket-r1',condition:null});
+  const changed=measure(s);assert.equal(changed.metrics.direct,null);
+  assert.deepEqual(changed.products.map(p=>p.years.find(y=>y.key===period)?.direct).sort(),['230.00','920.00']);
+  assert.ok(changed.expansion!.paths.some(p=>p.period===next&&p.position&&p.issue?.includes('condition')));
+});
+test('B7 · protected draft round trip, rollback, retries, version comparison and disaster recovery',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'assembly-case-'));process.env.ADMIN_PASSWORD='Local-fixture-2026!';
+  const store=openStore(directory),service=financeService(store),actor=store.get('users','admin'),db=store.db;
+  const ctx={actorId:actor.uid,actorUid:actor.uid,actorName:actor.name,requestId:'assembly-test'},cmd=()=>({reason:'Assembly acceptance',requestKey:randomUUID()});
+  store.put('projects',{id:'p',title:'Assembly test'});
+  const legacy=service.create(actor,'p',{...cmd(),snapshot:flatAssemblyFixture()},ctx);
+  service.freeze(actor,'p',legacy.id,{...cmd(),revision:0,stateRevision:0},ctx);
+  const old=service.get(actor,'p',legacy.id).snapshot,priorHash=financeDigest(old);
+  const {id}=service.openSharedDraft(actor,'p',cmd(),ctx),get=()=>service.get(actor,'p',id);
+  const prepare=(changeSet:unknown[])=>{
+    const body={...cmd(),changeSet,effectivePeriod:range,revision:get().revision};
+    const preview=service.preview(actor,'p',id,body,true);
+    assert.equal(preview.saveBlocked,false);
+    return {...body,candidateSha256:preview.candidateSha256,previewCalculationVersion:preview.calculationVersion};
+  };
+  const save=(body:ReturnType<typeof prepare>)=>service.save(actor,'p',id,body,ctx);
+  let digest='';
+  try{
+    save(prepare([{collection:'bomMigrate',review:{fingerprint:migrate(get().snapshot).materialBom!.fingerprint,decisions:{}}}]));
+    const before=get(),body=prepare(makeCommands(before.snapshot)),stale=prepare(makeCommands(before.snapshot));
+    const reader=accountService(store).create(actor,{id:'assembly-reader',password:'Local-Read-Only-2026!',role:'editor'},ctx)!;
+    policy(store).setMember(actor,'p',reader.id,'finance-reader',ctx);
+    assert.throws(()=>service.save(store.get('users','assembly-reader'),'p',id,body,ctx),(e:any)=>e.status===403);
+    db.exec("CREATE TRIGGER fail_position BEFORE INSERT ON finance_bom_positions BEGIN SELECT RAISE(ABORT,'position failure'); END");
+    assert.throws(()=>save(body),/position failure/);assert.deepEqual(get(),before);
+    db.exec('DROP TRIGGER fail_position');
+    const receipt=save(body);assert.deepEqual(save(body),receipt);assert.throws(()=>save(stale),(e:any)=>e.status===409);
+    const made=get();assert.equal(measure(made.snapshot,old).metrics.delta,'-535.00');
+    const compare=service.compare(actor,'p',legacy.id,{...cmd(),revision:1,otherVersionId:id,otherRevision:made.revision});
+    assert.equal(Number(compare.products.fdm20.periodic[1].unit_material.delta.value),-5.08);
+    service.freeze(actor,'p',id,{...cmd(),revision:made.revision,stateRevision:1},ctx);
+    assert.throws(()=>db.prepare('DELETE FROM finance_bom_positions WHERE version_id=?').run(id),/Read-only/);
+    const next=service.openSharedDraft(actor,'p',cmd(),ctx);
+    assert.equal(measure(service.get(actor,'p',next.id).snapshot).metrics.direct,'1150.00');
+    assert.equal(financeDigest(service.get(actor,'p',legacy.id).snapshot),priorHash);
+    digest=financeDigest(get().snapshot);verifyFinanceEvidence(db);
+  }finally{db.close();}
+  const root=mkdtempSync(join(tmpdir(),'assembly-restore-')),copy=join(root,'backup'),restore=join(root,'restored');
+  backupSnapshot(directory,copy,'assembly-test');restoreSnapshot(copy,restore);
+  const recovered=openStore(restore);
+  try{verifyFinanceEvidence(recovered.db);assert.equal(financeDigest(financeService(recovered).get(actor,'p',id).snapshot),digest);}
+  finally{recovered.db.close();}
+});
+test('B2/B6/B8 · four-tier diamond, fractional usage and 40 repeated positions',t=>{
+  const s=madeFixture(),a=s.materialBom!.assembly!,base=a.revisions[0],k=keys(s);
+  // Different positions can use the same physical material and the same child revision.
+  for(const name of ['middle','bottom'])a.revisions.push({...base,key:name,definition:name,base:'1'});
+  const sample=a.positions.find(p=>p.key==='inner-screws')!;
+  a.positions=a.positions.filter(p=>p!==sample);
+  for(const [owner,child,quantity,count] of [['bracket-r1','middle','50',2],['middle','bottom','0.5',2],['bottom',null,'0.075',40]] as const){
+    for(let i=0;i<count;i++)a.positions.push({...sample,key:owner+'-'+i,slot:'P'+i,owner,child,material:child?k.bracket:k.screw,
+      mode:child?'make':'buy',quantity});
+  }
+  const start=performance.now(),v=measure(s),elapsed=performance.now()-start;
+  assert.equal(v.metrics.direct,'1150.00');
+  assert.equal(v.expansion!.materials.find(m=>m.part==='SCREW')!.procurement,'1250');
+  assert.equal(v.expansion!.paths.length,338);
+  t.diagnostic(JSON.stringify({revisions:a.revisions.length,positions:a.positions.length,paths:v.expansion!.paths.length,page:25,elapsedMs:Math.round(elapsed)}));
+  a.positions.push({...sample,key:'back',slot:'back',owner:'bottom',child:'bracket-r1',material:k.bracket});
+  assert.throws(()=>financeSnapshot(s),/cycle.*bottom\/back.*middle/i);
 });

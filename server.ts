@@ -370,6 +370,7 @@ const server=http.createServer(async(req,res)=>{
     scripts['/finance-compare.js']='src/finance-compare.ts';
     scripts['/finance-fx.js']='src/finance-fx.ts';
     scripts['/finance-business-view.js']='src/finance-business-view.ts';
+    scripts['/finance-assembly-editor.js']='src/finance-assembly-editor.ts';
     scripts['/finance-bom.js']='src/finance-bom.ts';
     scripts['/finance-commercial-entry.js']='src/finance-commercial-entry.ts';
     scripts['/finance-commercial-grid.js']='src/finance-commercial-grid.ts';
