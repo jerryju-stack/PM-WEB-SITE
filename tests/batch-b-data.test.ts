@@ -18,6 +18,7 @@ test('A schema fixture upgrades to B; failure halfway rolls back all B DDL and m
   store.saveTasks(project.id,store.tasks(project.id),0);store.db.close();
   // Reconstruct exactly the A structures, with A version values and records, without B structures.
   const db=new DatabaseSync(join(dir,'project-station.sqlite'));
+  db.exec('DROP VIEW finance_external_position_v1; DROP VIEW finance_external_header_v1; DROP VIEW finance_external_material_v1');
   for(const table of [...financeTables].reverse())db.exec('DROP TABLE '+table);
   db.exec('DROP TRIGGER projects_cards_insert; DROP TRIGGER projects_cards_update; DROP TRIGGER articles_cards_insert; DROP TRIGGER articles_cards_update; DROP TABLE projects_cards; DROP TABLE articles_cards; DROP TRIGGER timing_version_index_cleanup; DROP TRIGGER timing_archive_index_cleanup; DROP TABLE timing_history_index');
   db.exec('DROP TABLE timing_version_deletions; DROP TABLE timing_adoptions; DROP TRIGGER timing_archive_readonly; DROP TABLE timing_archives; DROP TABLE timing_edit_leases; DROP TABLE timing_drafts; ALTER TABLE tasks DROP COLUMN archived');

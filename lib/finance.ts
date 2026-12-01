@@ -1,3 +1,4 @@
+import {applyOfflineMappings} from './finance-bom-mappings.ts';
 import type {DatabaseSync} from "node:sqlite";
 import {createHash,randomUUID} from 'node:crypto';
 import type {Store} from './database.ts';
@@ -498,6 +499,23 @@ export function financeService(store:Store) {
           .run(s.name,s.currency,s.currencyScale,s.basis,s.asOf,s.dictionaryVersion,s.calculationVersion,canonicalFinance(s.policy),live.uid,new Date().toISOString(),p,id);
         const result=evidence(live,p,id,'save',body,{snapshot:before,status:'draft'},{snapshot:s,status:'draft'},v.revision,v.revision+1,context);
         return calculationSha256?{...result,calculationSha256,calculationVersion:s.calculationVersion}:result;
+      });
+    });
+  }
+  // Only called by offline maintenance. No HTTP action dispatches mapping batches.
+  function saveOfflineBomMappings(user:any,p:string,id:string,raw:unknown,context:WriteContext){
+    return store.transaction(()=>{
+      const live=authorize(user,p,'financeBomEdit'),body=financeCommand(raw,['revision','records']);
+      return receipt(live,p,'bom_mappings:'+id,body,()=>{
+        const v=version(p,id);revision(v,body.revision);writableDraft(v);
+        const before=snapshot(p,id),candidate=structuredClone(before);
+        if(!candidate.materialBom)return invalid('Select a migrated material BOM.');
+        applyOfflineMappings(candidate.materialBom,body.records);
+        if(financeDigest(before)===financeDigest(candidate))return {id,revision:v.revision,changeSetId:null};
+        replaceContent(p,id,candidate);
+        db.prepare('UPDATE finance_versions SET revision=revision+1,updated_uid=?,updated_at=? WHERE project_id=? AND id=?')
+          .run(live.uid,new Date().toISOString(),p,id);
+        return evidence(live,p,id,'bom_mappings',body,{snapshot:before,status:'draft'},{snapshot:candidate,status:'draft'},v.revision,v.revision+1,context);
       });
     });
   }
@@ -1020,6 +1038,6 @@ export function financeService(store:Store) {
       beforeSha256:r.before_sha256,afterSha256:r.after_sha256,payload:parse(r.payload_json)
     }))};
   }
-  return {projects,project,get,create,openSharedDraft,resolveSharedDraft,replaceSharedDraft,approvalReview,save,preview,previewFx,panelPreview,calculation,projectCalculations,workspace,conditionalBomWorkspace,outputSources,compare,changes,importBaseline,freeze:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'freeze'),
+  return {projects,project,get,create,saveOfflineBomMappings,openSharedDraft,resolveSharedDraft,replaceSharedDraft,approvalReview,save,preview,previewFx,panelPreview,calculation,projectCalculations,workspace,conditionalBomWorkspace,outputSources,compare,changes,importBaseline,freeze:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'freeze'),
     activate:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'activate')};
 }

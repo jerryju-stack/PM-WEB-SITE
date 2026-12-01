@@ -238,11 +238,12 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
   const file=join(legacy,'project-station.sqlite'),old=new DatabaseSync(file);
   try{
     old.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+    old.exec('DROP VIEW finance_external_position_v1; DROP VIEW finance_external_header_v1; DROP VIEW finance_external_material_v1');
     old.exec('DROP TRIGGER bom_usage_anchor');
     old.exec('DROP TRIGGER finance_bom_fingerprint_guard');
     old.exec('DROP TRIGGER bom_projected_price_INSERT; DROP TRIGGER bom_projected_price_UPDATE');
     for(const table of financeTables.filter(t=>t.startsWith('finance_bom_')).reverse())old.exec('DROP TABLE '+table);
-    old.exec('ALTER TABLE finance_versions DROP COLUMN bom_fingerprint');
+    old.exec('ALTER TABLE finance_versions DROP COLUMN bom_assembly_version; ALTER TABLE finance_versions DROP COLUMN bom_fingerprint');
     for(const row of old.prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND
       (name GLOB 'finance_*_readonly' OR name GLOB 'finance_draft_access_*' OR name GLOB 'finance_readonly_draft_*')`).all()){
       old.exec('DROP TRIGGER '+row.name);
@@ -324,7 +325,7 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
     assert.deepEqual(service.get(actor,'legacy',original).snapshot,originalSnapshot);
     assert.deepEqual(service.get(actor,'legacy',second).snapshot,secondSnapshot);
     assert.throws(()=>migrated.db.prepare("UPDATE finance_versions SET draft_access='shared' WHERE id=?").run(original),/immutable/);
-    assert.throws(()=>migrated.db.prepare('INSERT INTO finance_versions SELECT ?,project_id,parent_id,name,status,revision,currency,currency_scale,basis,as_of,dictionary_version,calculation_version,policy_json,created_uid,updated_uid,approved_uid,created_at,updated_at,approved_at,draft_access,NULL,bom_fingerprint FROM finance_versions WHERE id=?')
+    assert.throws(()=>migrated.db.prepare('INSERT INTO finance_versions(id,project_id,parent_id,name,status,revision,currency,currency_scale,basis,as_of,dictionary_version,calculation_version,policy_json,created_uid,updated_uid,approved_uid,created_at,updated_at,approved_at,draft_access,discarded_at,bom_fingerprint) SELECT ?,project_id,parent_id,name,status,revision,currency,currency_scale,basis,as_of,dictionary_version,calculation_version,policy_json,created_uid,updated_uid,approved_uid,created_at,updated_at,approved_at,draft_access,NULL,bom_fingerprint FROM finance_versions WHERE id=?')
       .run(randomUUID(),second),/UNIQUE constraint failed/);
     service.freeze(actor,'legacy',second,{...command('Approve selected legacy draft'),revision:0,stateRevision:3},write);
     const next=service.openSharedDraft(actor,'legacy',command('Open after legacy approval'),write);

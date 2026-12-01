@@ -1,3 +1,4 @@
+import {mappingTables} from './finance-bom-mappings.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, readFileSync, mkdirSync, copyFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
 import { join, resolve, relative, dirname, basename, isAbsolute, sep } from 'node:path';
@@ -100,6 +101,7 @@ export function inspectData(directory:string) {
     if(latest>=11)verifyFinanceEvidence(db);
     const state:Record<string,{count:number;sha256:string}>={};
     for(const table of [...tables,...(latest>=11?financeTables:[])].filter(table=>!((latest<2&&['audit_events','file_jobs'].includes(table))||(latest<3&&table==='identities')||(latest<4&&['permission_groups','project_members','project_access'].includes(table))||(latest<5&&table==='timing_versions')||(latest<6&&table==='timing_imports')||(latest<7&&['timing_drafts','timing_edit_leases','timing_archives','timing_adoptions'].includes(table))||(latest<8&&table==='timing_version_deletions')||(latest<9&&table==='timing_history_index')||(latest<10&&['projects_cards','articles_cards'].includes(table))))) {
+      if(latest<16&&mappingTables.includes(table))continue;
       if(latest<15&&assemblyTables.includes(table))continue;
       if(latest>=14||!table.startsWith('finance_bom_'))state[table]=tableEvidence(db,table);
     }

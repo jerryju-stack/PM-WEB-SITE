@@ -1,3 +1,4 @@
+import {mappingTables,readAssemblyMappings,writeAssemblyMappings} from './finance-bom-mappings.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import type {MaterialBom} from './finance-bom-model.ts';
 
@@ -85,10 +86,11 @@ export function createAssemblySchema(db:DatabaseSync){
 }
 export function readMaterialBom(db:DatabaseSync,p:string,id:string,fingerprint:string,assemblyVersion?:number):MaterialBom{
   const records=(names:readonly string[])=>names.map(c=>[c,db.prepare('SELECT record FROM finance_bom_'+c+' WHERE project_id=? AND version_id=? ORDER BY stable_key').all(p,id).map(r=>JSON.parse(String(r.record)))]);
-  return {fingerprint,...Object.fromEntries(records(collections)),...(assemblyVersion?{assembly:{version:1,...Object.fromEntries(records(assemblyCollections))}}:{})} as MaterialBom;
+  const mappings=assemblyVersion?readAssemblyMappings(db,p,id):undefined;
+  return {fingerprint,...Object.fromEntries(records(collections)),...(assemblyVersion?{assembly:{version:1,...(mappings?{mappings}:{}),...Object.fromEntries(records(assemblyCollections))}}:{})} as MaterialBom;
 }
 export function clearMaterialBom(db:DatabaseSync,p:string,id:string){
-  for(const table of [...materialTables,...assemblyTables].reverse())db.prepare('DELETE FROM '+table+' WHERE project_id=? AND version_id=?').run(p,id);
+  for(const table of [...materialTables,...assemblyTables,...mappingTables].reverse())db.prepare('DELETE FROM '+table+' WHERE project_id=? AND version_id=?').run(p,id);
 }
 export function writeMaterialBom(db:DatabaseSync,p:string,id:string,bom:MaterialBom){
   db.prepare('UPDATE finance_versions SET bom_fingerprint=? WHERE project_id=? AND id=?').run(bom.fingerprint,p,id);
@@ -98,4 +100,5 @@ export function writeMaterialBom(db:DatabaseSync,p:string,id:string,bom:Material
     const rows=c==='revisions'||c==='positions'||c==='bindings'?bom.assembly?.[c]??[]:bom[c];
     for(const row of rows)insert.run(p,id,row.key,JSON.stringify(row));
   }
+  if(bom.assembly?.mappings)writeAssemblyMappings(db,p,id,bom.assembly.mappings);
 }

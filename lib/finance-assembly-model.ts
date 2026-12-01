@@ -1,3 +1,4 @@
+import type {BomMappings} from './finance-bom-mappings.ts';
 import {invalid} from './contracts.ts';
 import {financeKey} from './finance-contracts.ts';
 import type {FinanceSnapshot} from './finance-contracts.ts';
@@ -8,7 +9,7 @@ export type AssemblyChoice={mode:'make'|'buy';child:string|null;condition:string
 export type AssemblyPosition=AssemblyChoice & {key:string;owner:string;slot:string;order:number;material:string;quantity:string;
   unit:string;factor:string|null;adjustment:string;source:string;origin?:string;asset?:string};
 export type AssemblyBinding=AssemblyChoice & {key:string;usage:string;market:string|null};
-export type AssemblyBom={version:1;revisions:AssemblyRevision[];positions:AssemblyPosition[];bindings:AssemblyBinding[]};
+export type AssemblyBom={version:1;revisions:AssemblyRevision[];positions:AssemblyPosition[];bindings:AssemblyBinding[];mappings?:BomMappings};
 export const emptyAssembly=():AssemblyBom=>({version:1,revisions:[],positions:[],bindings:[]});
 
 export function validateAssemblies(s:FinanceSnapshot,bom:MaterialBom){

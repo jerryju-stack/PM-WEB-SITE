@@ -1,3 +1,4 @@
+import {validateBomMappings} from './finance-bom-mappings.ts';
 import {validateAssemblies,type AssemblyBom} from './finance-assembly-model.ts';
 import {invalid} from './contracts.ts';
 import {createHash} from 'node:crypto';
@@ -51,6 +52,7 @@ export function validateMaterialBom(s:FinanceSnapshot,model:MaterialBom){
   const usageKeys=new Set(model.usages.map(r=>r.key));
   if(s.inputs.some(r=>r.metricKey==='p08.part_price'||r.metricKey==='p08.part_quantity'&&!usageKeys.has(r.key)))invalid('Use material BOM commands to change these rows.');
   if(model.assembly!==undefined)validateAssemblies(s,model);
+  validateBomMappings(model);
   return model;
 }
 

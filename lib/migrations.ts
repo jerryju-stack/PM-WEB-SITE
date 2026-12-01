@@ -1,3 +1,4 @@
+import {createMappingSchema} from './finance-bom-mappings.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import {indexMissingHistory} from './history-index.ts';
@@ -187,7 +188,8 @@ export const migrations: Migration[] = [{
     `);
   },
 },{version:14,name:'case_material_purchase_selections',up:createMaterialSchema},
-{version:15,name:'case_assembly_revisions_and_positions',up:createAssemblySchema}];
+{version:15,name:'case_assembly_revisions_and_positions',up:createAssemblySchema},
+{version:16,name:'case_external_bom_query_v1',up:createMappingSchema}];
 /** Each migration and its marker commit together. Failed migrations can be retried on next open. */
 export function applyMigrations(db: DatabaseSync, steps: Migration[] = migrations) {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
