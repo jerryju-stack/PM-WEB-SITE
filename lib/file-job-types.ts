@@ -1,5 +1,5 @@
 import type {PlanSnapshot,TimingVersion} from './timing-versions.ts';
-import type {Task} from './schedule.ts';
+import type {Task,TimingData} from './schedule.ts';
 export const MAX_FILE_BYTES=8*1024*1024;
 export const MAX_JOB_BYTES=32*1024*1024;
 export type FileFormat='xlsx'|'xml'|'pdf';
@@ -7,7 +7,7 @@ export type ImportInput={file:string;format?:'xlsx'|'xml';mode?:'new'|'update';m
 export type FileTask=
  |{kind:'export';format:FileFormat;plan:PlanSnapshot;version:TimingVersion|null;signingKey?:string}
  |{kind:'preview';projectId:string;body:ImportInput;before:PlanSnapshot;signingKey?:string}
- |{kind:'confirm';tasks:Task[]};
+ |{kind:'confirm';tasks:Task[];timing?:TimingData};
 export type FileTiming={queueMs:number;executionMs:number;computeMs:number;cold:boolean;heapUsedBytes:number};
 export class FileJobError extends Error {
  status:number;code:string;

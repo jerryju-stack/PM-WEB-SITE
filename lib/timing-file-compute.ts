@@ -1,10 +1,11 @@
 // Pure file/plan computation. This module never opens SQLite or authorizes a request.
 import {randomUUID} from 'node:crypto';
-import type {Task} from './schedule.ts';
+import type {Task,TimingData} from './schedule.ts';
 import {schedule,workdays,nextWorkday,template} from './schedule.ts';
-import {comparePlans} from './timing-versions.ts';
+import {comparePlans,policyFor} from './timing-versions.ts';
 import {objectInput,invalid} from './contracts.ts';
 import {exportWorkbook,readWorkbook,orderedTasks} from './timing-workbook.ts';
+import type {ParsedV3} from './timing-v3-input.ts';
 import type {InputIssue} from './timing-workbook.ts';
 import {exportTimingPdf} from './timing-pdf.ts';
 import {exportProjectXml,readProjectXml} from './timing-project.ts';
@@ -12,6 +13,10 @@ import type {FileTask} from './file-job-types.ts';
 export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
  const {body,before,projectId}=input,signingKey=input.signingKey??'';
   const parsed=body.format==='xml'?readProjectXml(Buffer.from(body.file as string,'base64')):readWorkbook(Buffer.from(body.file as string,'base64'),signingKey),old=before.tasks,byId=new Map(old.map(t=>[t.id,t])),issues:InputIssue[]=[...parsed.issues],isNew=body.mode==='new';
+  const v3=('v3' in parsed ? parsed.v3 : undefined) as ParsedV3|undefined;
+  const sameProject=parsed.source?.projectId===projectId;
+  const policy=v3?(sameProject?parsed.source?.policy??before.schedulePolicy.id:'input-dates-v3'):before.schedulePolicy.id;
+  const reference=policy==='input-dates-v3';
   if(isNew&&old.length&&JSON.stringify(old)!==JSON.stringify(template(projectId)))invalid('建立新计划仅适用于空计划或未编辑的默认八阶段；请选择更新现有计划');
   const issue=(row:number,field:string,message:string)=>issues.push({sheet:'任务编辑',row,field,message});
   const existing=orderedTasks(old).map(r=>({id:r.task.id,wbs:r.wbs,title:r.task.title}));
@@ -48,12 +53,17 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
    for(const wbs of row.predecessors){const p=byWbs.get(wbs);if(!p)issue(row.row,'前置任务 WBS',`无法解析 ${wbs}（须指向文件中的任务）`);else predecessors.push(rowId.get(p.row)!);}
    let duration=original?.duration??1;
    if(!summary&&row.operation!=='删除'){
-    if(!row.start||!row.end)issue(row.row,'输入开始 / 输入结束','未排期：请补全开始和结束日期');
+    if((!row.start||!row.end)&&!(v3&&sameProject&&!row.start&&!row.end))issue(row.row,'输入开始 / 输入结束','未排期：请补全开始和结束日期');
     if(row.kind==='milestone'&&row.start!==row.end)issue(row.row,'叶子类型','里程碑的开始和结束须为同一天');
-    if(row.start&&row.end&&row.end>=row.start){try{duration=row.kind==='milestone'?0:workdays(nextWorkday(row.start),row.end);if(row.kind!=='milestone'&&duration<1)issue(row.row,'输入结束','日期范围内没有工作日');}catch(e:any){issue(row.row,'输入日期',e.message);}}
+    if(row.start&&row.end&&row.end>=row.start){try{duration=row.kind==='milestone'?0:workdays(reference?row.start:nextWorkday(row.start),row.end);if(!reference && row.kind!=='milestone'&&duration<1)issue(row.row,'输入结束','日期范围内没有工作日');}catch(e:any){issue(row.row,'输入日期',e.message);}}
    }
-   if(summary&&predecessors.length)issue(row.row,'前置任务 WBS','汇总阶段不能设置前置任务');
+   if(!reference&&summary&&predecessors.length)issue(row.row,'前置任务 WBS','汇总阶段不能设置前置任务');
    const task:Task={...(original??{notes:'',status:'计划中'}),...(body.format==='xml'&&typeof row.raw.notes==='string'?{notes:row.raw.notes}:{}),id,projectId,parentId:parent?rowId.get(parent.row)!:null,order:position.get(row.row)!,title:row.title,owner:row.owner,kind:summary?'summary':row.kind,start:row.start,end:row.end,duration,progress:row.progress,predecessors};
+   if(v3){
+     task.actualStart=row.actualStart??null;task.actualEnd=row.actualEnd??null;
+     if(row.source)task.source={...row.source,...(summary&&row.source.status==='In Progress'?{summaryProgress:row.progress,summaryStart:row.raw.summaryStart}: {})};
+     else delete task.source;
+   }
    const index=taskPosition.get(id);if(index!==undefined)tasks[index]=task;else{taskPosition.set(id,tasks.length);tasks.push(task);}
    if(row.operation==='删除')deletions.add(id);
    inputDates.push({row:row.row,id,wbs:row.wbs,title:row.title,inputStart:row.start,inputEnd:row.end});
@@ -68,20 +78,27 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
   const visited=new Set<string>(),visiting=new Set<string>(),retainedById=new Map(retained.map(t=>[t.id,t]));
   function visit(id:string){if(visiting.has(id)){issue(rowFor(id),'前置任务 WBS','前置关系形成循环，请修改依赖');return;}if(visited.has(id))return;visiting.add(id);for(const p of retainedById.get(id)?.predecessors??[])visit(p);visiting.delete(id);visited.add(id);}
   for(const t of retained)visit(t.id);
-  for(const t of retained)for(const id of t.predecessors)if(retainedById.get(id)?.kind==='summary')issue(rowFor(t.id),'前置任务 WBS','前置任务不能为汇总阶段');
+  if(!reference)for(const t of retained)for(const id of t.predecessors)if(retainedById.get(id)?.kind==='summary')issue(rowFor(t.id),'前置任务 WBS','前置任务不能为汇总阶段');
+  let timing=before.timing;
+  if(v3 && (reference||v3.details.length||before.timing)){
+    const details=v3.details.map(values=>({values,taskIds:String(values[16]).split(/[,，;；\s]+/).filter(Boolean).flatMap(w=>{
+      const row=byWbs.get(w);return row?[rowId.get(row.row)!]:[];
+    })}));
+    timing={policy:reference?'input-dates-v3':'weekday-fs-v1',statusDate:v3.statusDate,...(v3.sourceDate?{sourceDate:v3.sourceDate}:{}),details} satisfies TimingData;
+  }
   let normalized=retained;
-  if(!issues.length){try{normalized=schedule(retained);}catch(e:any){issue(10,'层级 / 依赖 / 排期',e.message);}}
-  const comparison=comparePlans(before,{...before,tasks:normalized});
+  if(!issues.length){try{normalized=schedule(retained,timing);}catch(e:any){issue(10,'层级 / 依赖 / 排期',e.message);}}
+  const comparison=comparePlans(before,{...before,tasks:normalized,timing,schedulePolicy:policyFor(timing)});
   const normalizedById=new Map(normalized.map(t=>[t.id,t])),importedIds=new Set(rowId.values());
   const dates=inputDates.map(r=>{const t=normalizedById.get(r.id);return {...r,finalStart:t?.start??null,finalEnd:t?.end??null,deleted:deletions.has(r.id),shifted:!!t&&(t.start!==r.inputStart||t.end!==r.inputEnd)};});
   for(const t of normalized)if(!importedIds.has(t.id)){const b=byId.get(t.id);if(b&&(b.start!==t.start||b.end!==t.end))dates.push({row:0,id:t.id,wbs:'保留项',title:t.title,inputStart:b.start,inputEnd:b.end,finalStart:t.start,finalEnd:t.end,deleted:false,shifted:true});}
-  const result={issues,matches,warnings:'warnings' in parsed?parsed.warnings:[],source:parsed.source??null,mode:isNew?'new':'update',comparison,dates,deletions:[...deletions].map(id=>({id,title:byId.get(id)?.title??tasks.find(t=>t.id===id)?.title??id})),affectedDependencies,revision:before.project.taskRevision,projectVersion:before.project.version,existing,requiresMapping:matches.some(m=>m.choiceRequired),previewId:null as string|null};
+  const result={issues,matches,warnings:[...('warnings' in parsed?parsed.warnings:[]),...(policy!==before.schedulePolicy.id?['采用后切换为输入计划日期和记录型前置；任务周末日期按输入保留。']:[])],source:parsed.source??null,mode:isNew?'new':'update',comparison,dates,deletions:[...deletions].map(id=>({id,title:byId.get(id)?.title??tasks.find(t=>t.id===id)?.title??id})),affectedDependencies,revision:before.project.taskRevision,projectVersion:before.project.version,existing,requiresMapping:matches.some(m=>m.choiceRequired),previewId:null as string|null};
 
- return {result,tasks:normalized};
+ return {result,tasks:normalized,timing};
 }
 export async function computeFile(task:FileTask){
  if(task.kind==='preview')return computePreview(task);
- if(task.kind==='confirm')return schedule(task.tasks);
+ if(task.kind==='confirm')return schedule(task.tasks,task.timing);
  if(task.kind==='export')return task.format==='xlsx'?exportWorkbook(task.plan,task.version,task.signingKey!).buffer:task.format==='xml'?exportProjectXml(task.plan):await exportTimingPdf(task.plan,task.version);
  throw Error('Unsupported file task');
 }

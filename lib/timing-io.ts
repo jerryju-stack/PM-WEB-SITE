@@ -3,7 +3,7 @@ import type { Store } from './database.ts';
 import type { WriteContext } from './audit.ts';
 import type { Task } from './schedule.ts';
 import { timingVersions } from './timing-versions.ts';
-import { timingDrafts } from './timing-drafts.ts';
+import { timingDrafts,decodeDraft } from './timing-drafts.ts';
 import { invalid,objectInput } from './contracts.ts';
 import { exportWorkbook } from './timing-workbook.ts';
 import {computePreview} from './timing-file-compute.ts';
@@ -12,6 +12,7 @@ import type {FileTask} from './file-job-types.ts';
 import { exportTimingPdf } from './timing-pdf.ts';
 import { exportProjectXml } from './timing-project.ts';
 export function timingIO(store:Store){
+ const generation=new Map<string,symbol>();
  const plans=timingVersions(store),drafts=timingDrafts(store);
  function boundedSnapshot(projectId:string,versionId='current'){
   // Reject oversized source JSON before materializing/parsing it in the request thread.
@@ -49,7 +50,10 @@ export function timingIO(store:Store){
   if(Buffer.byteLength(body.file as string,'base64')>MAX_FILE_BYTES)invalid('文件不能超过 8 MB',413);
   boundedSnapshot(projectId);
   const before=drafts.view(projectId,body,context),captured={executionRevision:store.revision(projectId),projectVersion:before.project.version,actorUid:context.actorUid};
-  return {projectId,body:structuredClone(body),captured,task:{kind:'preview',projectId,body:structuredClone(body),before,...(body.format!=='xml'?{signingKey:signingKey()}:{})} as Extract<FileTask,{kind:'preview'}>};
+  const nonce=Symbol(),lease=String(body.leaseToken);
+  generation.set(projectId,nonce);
+  store.db.prepare('DELETE FROM timing_imports WHERE project_id=? AND draft_id=? AND lease_token=? AND result IS NULL').run(projectId,String(body.draftId),lease);
+  return {projectId,nonce,body:structuredClone(body),captured,task:{kind:'preview',projectId,body:structuredClone(body),before,...(body.format!=='xml'?{signingKey:signingKey()}:{})} as Extract<FileTask,{kind:'preview'}>};
  }
  function unchanged(prepared:{projectId:string;body:any;captured:{executionRevision:number;projectVersion:number;actorUid?:string}},context:WriteContext){
   const latest=drafts.view(prepared.projectId,prepared.body,context);
@@ -62,10 +66,12 @@ export function timingIO(store:Store){
  }
  function finishPreview(prepared:ReturnType<typeof preparePreview>,computed:ReturnType<typeof computePreview>,context:WriteContext,beforeCommit?:()=>void){
   return store.transaction(()=>{
+   if(generation.get(prepared.projectId)!==prepared.nonce)invalid('已有更新的导入预览请求',409);
+   generation.delete(prepared.projectId);
    unchanged(prepared,context);
-   const {result,tasks}=computed;
+   const {result,tasks,timing}=computed;
    if(!result.issues.length&&!result.requiresMapping){
-    const id=randomUUID(),expires=new Date(Date.now()+24*3600000).toISOString(),{projectId,body}=prepared,payload=JSON.stringify(tasks);beforeCommit?.();
+    const id=randomUUID(),expires=new Date(Date.now()+24*3600000).toISOString(),{projectId,body}=prepared,payload=JSON.stringify(timing?{tasks,timing}:tasks);beforeCommit?.();
     drafts.check(projectId,body,context);
     store.db.prepare('DELETE FROM timing_imports WHERE result IS NULL AND expires_at<?').run(new Date().toISOString());
     store.db.prepare('INSERT INTO timing_imports(id,project_id,actor_uid,revision,project_version,expires_at,payload,draft_id,lease_token) VALUES(?,?,?,?,?,?,?,?,?)').run(id,projectId,context.actorUid!,result.revision,result.projectVersion,expires,payload,body.draftId as string,body.leaseToken as string);result.previewId=id;
@@ -93,7 +99,8 @@ export function timingIO(store:Store){
    store.db.prepare("UPDATE timing_imports SET result=?,payload='[]' WHERE id=?").run(JSON.stringify(result),row.id);
   };
   const commitCheck=()=>{beforeCommit?.();if(row.expires_at<new Date().toISOString())invalid('导入预览已过期，请重新上传核对',409);};
-  if(precomputed)drafts.savePrepared(projectId,precomputed,body,context,committed,commitCheck);else drafts.save(projectId,JSON.parse(row.payload) as Task[],body,context,committed);
+  const data=decodeDraft(row.payload);
+  if(precomputed)drafts.savePrepared(projectId,precomputed,body,context,committed,commitCheck,data.timing);else drafts.save(projectId,data.tasks,body,context,committed,data.timing);
   return {...result,removed:[]};
  }
  function prepareConfirm(projectId:string,value:unknown,context:WriteContext){
@@ -108,7 +115,7 @@ export function timingIO(store:Store){
   if(row.expires_at<new Date().toISOString())invalid('导入预览已过期，请重新上传核对',409);
   const before=drafts.view(projectId,body,context);
   if(before.project.taskRevision!==row.revision||before.project.version!==row.project_version)invalid('预览后草稿已更新，请重新生成预览并核对',409);
-  return {prepared:{projectId,body,payload:String(row.payload),captured:{executionRevision:store.revision(projectId),projectVersion:before.project.version,actorUid:context.actorUid}},task:{kind:'confirm',tasks:JSON.parse(row.payload)} as Extract<FileTask,{kind:'confirm'}>};
+  return {prepared:{projectId,body,payload:String(row.payload),captured:{executionRevision:store.revision(projectId),projectVersion:before.project.version,actorUid:context.actorUid}},task:{kind:'confirm',...decodeDraft(row.payload)} as Extract<FileTask,{kind:'confirm'}>};
  }
  function finishConfirm(prepared:NonNullable<ReturnType<typeof prepareConfirm>['prepared']>,tasks:Task[],context:WriteContext,beforeCommit?:()=>void){
   const row=importRow(prepared.projectId,prepared.body.previewId as string,context.actorUid!);
