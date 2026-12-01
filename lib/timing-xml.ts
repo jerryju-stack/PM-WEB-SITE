@@ -64,5 +64,5 @@ export function patchCells(source:string,map:Map<string,Cell>){
   const attributes=attrsByRow.get(r)??prototype.replace(/\br="10"/,`r="${r}"`);
   return `<row${attributes}>${values.sort((a,b)=>colNum(a.ref.replace(/\d/g,''))-colNum(b.ref.replace(/\d/g,''))).map(c=>cellXml(c)).join('')}</row>`;
  });
- return source.replace(/<sheetData>[\s\S]*?<\/sheetData>/,`<sheetData>${rows.join('')}</sheetData>`);
+ return source.replace(/<sheetData>[\s\S]*?<\/sheetData>/,()=>`<sheetData>${rows.join('')}</sheetData>`);
 }

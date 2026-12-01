@@ -61,7 +61,7 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
    const task:Task={...(original??{notes:'',status:'计划中'}),...(body.format==='xml'&&typeof row.raw.notes==='string'?{notes:row.raw.notes}:{}),id,projectId,parentId:parent?rowId.get(parent.row)!:null,order:position.get(row.row)!,title:row.title,owner:row.owner,kind:summary?'summary':row.kind,start:row.start,end:row.end,duration,progress:row.progress,predecessors};
    if(v3){
      task.actualStart=row.actualStart??null;task.actualEnd=row.actualEnd??null;
-     if(row.source)task.source={...row.source,...(summary&&row.source.status==='In Progress'?{summaryProgress:row.progress,summaryStart:row.raw.summaryStart}: {})};
+     if(row.source)task.source={...row.source,...(summary?{summaryProgress:row.progress}:{}),...(summary&&row.source.status==='In Progress'?{summaryStart:row.raw.summaryStart}:{})};
      else delete task.source;
    }
    const index=taskPosition.get(id);if(index!==undefined)tasks[index]=task;else{taskPosition.set(id,tasks.length);tasks.push(task);}

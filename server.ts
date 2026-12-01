@@ -24,7 +24,7 @@ import {decodeCursor,encodeCursor,pageSize} from './lib/pagination.ts';
 import {timingFileService} from './lib/timing-file-service.ts';
 import {FilePool,filePoolConfig} from './lib/file-pool.ts';
 import {FileJobError,fileCancelled} from './lib/file-job-types.ts';
-import { TEMPLATE } from './lib/timing-workbook.ts';
+import { V3_TEMPLATE } from './lib/timing-workbook.ts';
 import { attachmentService, fileId } from './lib/attachments.ts';
 import { dataLock } from './lib/data-lock.ts';
 import { requestId, errorResponse, diagnostic } from './lib/http-errors.ts';
@@ -242,7 +242,7 @@ const server=http.createServer(async(req,res)=>{
           res.writeHead(200,{'Content-Type':format==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':format==='xml'?'application/xml; charset=utf-8':'application/pdf','Content-Length':buffer.length,'Content-Disposition':`attachment; filename="timing.${format}"; filename*=UTF-8''${encodeURIComponent(output.filename).replaceAll("'",'%27')}`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});res.end(buffer);return;
         }
         if(parts[4]==='template'&&parts.length===5&&method==='GET') {
-          res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="Timing_Sample_v3_Print.xlsx"','Cache-Control':'private, no-store'});res.end(TEMPLATE);return;
+          res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="Timing_v3.xlsx"','Cache-Control':'private, no-store'});res.end(V3_TEMPLATE);return;
         }
         if(parts[4]==='import'&&parts.length===6&&method==='POST') {
           permissions.requireCap(user,'timingEdit',projectId);drafts.check(projectId,body,context);

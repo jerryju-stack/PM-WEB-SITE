@@ -37,6 +37,12 @@ export function formulaEngine(getCell:(sheet:string,ref:string)=>any,table:(colu
    const start=/([A-Z]+)(\d+)/.exec(range[0])!,end=/([A-Z]+)(\d+)/.exec(range[1])!,values:any[]=[];
    for(let y=+start[2];y<=+end[2];y++)for(let x=colNum(start[1]);x<=colNum(end[1]);x++)values.push(getCell(sh,col(x)+y));return values;
   }
+  if(n.op==='INDEX' && a[0]?.op==='ref') {
+   const ref=String(a[0].value),index=Number(at(1));
+   if(ref.startsWith('TimingTasks[')&&!ref.includes('#This Row'))return table(ref.slice(12,-1),9+index)[0]??'';
+   const match=/^(?:(.+)!)?\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/.exec(ref);
+   if(match&&match[2]===match[4]&&index>=1&&Number(match[3])+index-1<=Number(match[5]))return getCell(match[1]?.replace(/^'|'$/g,'')||sheet,match[2]+(Number(match[3])+index-1));
+  }
   if(n.op==='IF')return at(0)?at(1):a[2]?at(2):false;
   if(n.op==='IFERROR'){try{return at(0);}catch{return at(1);}}
   if(n.op==='AND')return all().every(Boolean);if(n.op==='OR')return all().some(Boolean);if(n.op==='NOT')return !at(0);
@@ -50,6 +56,7 @@ export function formulaEngine(getCell:(sheet:string,ref:string)=>any,table:(colu
   if(['+','-','*','/','^'].includes(n.op)){const x=number(at(0)),y=number(at(1));if(n.op==='/'&&!y)throw Error('#DIV/0!');return n.op==='+'?x+y:n.op==='-'?x-y:n.op==='*'?x*y:n.op==='/'?x/y:x**y;}
   const v=all(),nums=()=>v.flat(Infinity).filter(x=>typeof x==='number');
   switch(n.op){
+   case 'COUNT':return nums().length;
    case 'ROW':return row;case 'ROWS':return flatten(v[0]).length;case 'TODAY':return today;
    case 'ISNUMBER':return typeof v[0]==='number';case 'LEN':return String(v[0]).length;
    case 'LEFT':return String(v[0]).slice(0,v[1]??1);case 'RIGHT':return String(v[0]).slice(-(v[1]??1));
