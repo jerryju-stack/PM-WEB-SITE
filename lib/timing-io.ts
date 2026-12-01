@@ -18,6 +18,7 @@ export function timingIO(store:Store){
   // Reject oversized source JSON before materializing/parsing it in the request thread.
   const sizes=versionId==='current'?[
    store.db.prepare('SELECT COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes FROM tasks WHERE project_id=? AND archived=0').get(projectId)?.bytes,
+   store.db.prepare('SELECT length(CAST(value AS BLOB)) AS bytes FROM meta WHERE key=?').get('timing-plan:'+projectId)?.bytes,
    store.db.prepare('SELECT length(CAST(payload AS BLOB)) AS bytes FROM timing_drafts WHERE project_id=?').get(projectId)?.bytes,
    store.db.prepare('SELECT length(CAST(data AS BLOB)) AS bytes FROM projects WHERE id=?').get(projectId)?.bytes,
   ]:[store.db.prepare('SELECT length(CAST(snapshot AS BLOB)) AS bytes FROM timing_versions WHERE project_id=? AND id=? UNION ALL SELECT length(CAST(snapshot AS BLOB)) AS bytes FROM timing_archives WHERE project_id=? AND id=?').get(projectId,versionId,projectId,versionId)?.bytes];

@@ -1,8 +1,12 @@
 import {taskIndex} from './task-index.ts';
 export type TimingData = {
   policy: 'input-dates-v3' | 'weekday-fs-v1'; statusDate: string;
-  sourceDate?: string; details: { values: (number|string)[]; taskIds: string[] }[];
+  view?: {scale?:string; origin?:string; offset?:number; manualStart?:string|null; level?:string};
+  sourceDate?: string; details: { values: (number|string)[]; taskIds: string[]; outline?:number; literalColumns?:number[] }[];
 };
+export function retainSourceReferences(data:TimingData, ids:ReadonlySet<string>):TimingData {
+  return {...data,details:data.details.map(record=>({...record,taskIds:record.taskIds.filter(id=>ids.has(id))}))};
+}
 export type Task = {
   id: string; projectId: string; parentId: string | null; order: number;
   title: string; kind: 'summary' | 'task' | 'milestone'; owner: string;
@@ -47,8 +51,8 @@ export function template(projectId: string): Task[] {
 // Decimal totals stay exact even for fractional input; no rounding at intermediate groups.
 // These BigInts are transient calculation values and are never persisted or sent as JSON.
 export type ProgressTotals = { weighted: bigint; weight: bigint; scale: number };
-export const leafTotals = (task: Task): ProgressTotals => {
-  const weight = BigInt(Math.max(1, task.duration));
+export const leafTotals = (task: Task, inputDates=false): ProgressTotals => {
+  const weight = BigInt(inputDates?(task.start&&task.end?(task.kind==='milestone'?1:task.duration):0):Math.max(1,task.duration));
   const [mantissa, exponent = '0'] = String(task.progress).split('e');
   const decimalPlaces = mantissa.split('.')[1]?.length || 0;
   const power = Number(exponent) - decimalPlaces;
@@ -65,7 +69,16 @@ export const progressPercent = (total: ProgressTotals): number => {
   const denominator = total.weight * 10n ** BigInt(total.scale);
   return Number((2n * total.weighted + denominator) / (2n * denominator));
 };
-export const projectProgress = (tasks: Task[]): number => progressPercent(sumTotals(tasks.filter(t => t.kind !== 'summary').map(leafTotals)));
+export const projectProgress = (tasks: Task[], timing?:TimingData): number => progressPercent(sumTotals(tasks.filter(t => t.kind !== 'summary').map(t=>leafTotals(t,timing?.policy==='input-dates-v3'))));
+
+export function projectStatus(tasks:Task[], progress:number, timing?:TimingData) {
+  if (timing?.policy==='input-dates-v3') {
+    const active=tasks.filter(t=>t.kind!=='summary'&&t.status!=='已取消');
+    if(active.length && active.every(t=>t.status==='已完成'))return '已完成';
+    return active.some(t=>t.progress>0||t.actualStart)?'进行中':'计划中';
+  }
+  return progress===100?'已完成':progress>0?'进行中':'计划中';
+}
 
 export function schedule(input: Task[], timing?: TimingData): Task[] {
   const reference = timing?.policy === 'input-dates-v3';
@@ -101,6 +114,7 @@ export function schedule(input: Task[], timing?: TimingData): Task[] {
       if(t.end) dateValue(t.end);
       if(t.kind==='milestone' && t.start!==t.end) throw inputError('里程碑的计划日期须为同一天');
       t.duration=t.start && t.end && t.kind!=='milestone'?workdays(t.start,t.end):0;
+      if(t.duration>2600)throw inputError('工期应为 0–2600 个工作日');
       t.status=status(t);
       continue;
     }
@@ -115,26 +129,29 @@ export function schedule(input: Task[], timing?: TimingData): Task[] {
     visiting.add(t.id);
     for (const id of t.predecessors) {
       const p = byId.get(id)!; visit(p);
+      if (reference) continue;
       if (!p.end) throw inputError('请先为前置任务设置日期');
       const earliest = nextWorkday(p.end, true);
       if (!t.start || t.start < earliest) t.start = earliest;
     }
-    if (t.kind !== 'summary') {
+    if (!reference && t.kind !== 'summary') {
       t.end = t.start ? finish(t.start, t.duration) : null;
       t.status = t.progress === 100 ? '已完成' : t.status === '已暂停' ? '已暂停' : t.progress > 0 ? '进行中' : '计划中';
     }
     visiting.delete(t.id); visited.add(t.id);
   }
-  if (!reference) tasks.filter(t => t.kind !== 'summary').forEach(visit);
+  tasks.filter(t => reference || t.kind !== 'summary').forEach(visit);
+  const actualLeaves=new Map<string,Task[]>();
   function rollup(t: Task): ProgressTotals {
     const items = children(t.id);
-    if (t.kind !== 'summary') return leafTotals(t);
+    if (t.kind !== 'summary') return leafTotals(t,reference);
     const totals = items.map(rollup), dated = items.filter(x => x.start && x.end);
     t.start = dated.length ? dated.map(x => x.start!).sort()[0] : null;
     t.end = dated.length ? dated.map(x => x.end!).sort().at(-1)! : null;
     t.duration = t.start && t.end ? workdays(t.start, t.end) : 0;
     const total = sumTotals(totals);
-    const participating = items.filter(x=>x.source?.status!=='Cancelled');
+    const participating = items.flatMap(x=>x.kind==='summary'?actualLeaves.get(x.id)??[]:x.source?.status==='Cancelled'?[]:[x]);
+    actualLeaves.set(t.id,participating);
     const starts = participating.flatMap(x=>x.actualStart?[x.actualStart]:[]);
     if(t.source?.summaryStart) starts.push(t.source.summaryStart);
     if(reference || starts.length || participating.some(x=>x.actualEnd!==undefined) || t.actualStart!==undefined || t.actualEnd!==undefined) {

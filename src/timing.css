@@ -256,13 +256,26 @@
   .timing-workspace .gantt-workspace { height: max(350px,calc(100dvh - 450px)); }
 }
 
+.timing-workspace .gantt-label { position:absolute; top:50%; transform:translateY(-50%); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left; border:0; padding:0 2px; background:transparent; color:var(--ds-secondary); font:inherit; font-size:12px; cursor:pointer; }
+.timing-workspace .bar-text[hidden] { display:none; }
+
+.timing-workspace .task-drawer output { display:block; font-weight:600; margin-top:4px; }
+
 .timing-workspace { --plan-date-bg: #21354d; --actual-date-bg: #173d34; }
 :root[data-theme="light"] .timing-workspace { --plan-date-bg: #e5f0ff; --actual-date-bg: #e0f3e8; }
 .timing-workspace #timing-stage { max-width: 13em; min-height:32px; color:var(--ds-text); background:var(--ds-surface); }
-.timing-workspace .task-table { min-width: 1570px; }
+.timing-workspace .task-table { min-width: 1140px; }
+.timing-workspace .task-table th:nth-child(1) { width:54px; }
+.timing-workspace .task-table th:nth-child(2) { width:220px; }
+.timing-workspace .task-table :is(td,th):nth-child(2) { left:54px; }
+.timing-workspace .task-table th:nth-child(7) { width:62px; }
+.timing-workspace .task-table th:nth-child(8) { width:70px; }
+.timing-workspace .task-table th:nth-child(9) { width:85px; }
+.timing-workspace .task-table :is(th,td):is(.plan-date,.actual-date) { padding-inline:5px; font-variant-numeric:tabular-nums; }
+.timing-workspace .task-table .actual-end input { font-weight:750; }
 .timing-workspace .task-table tr :is(td,th).plan-date,.timing-workspace .drawer-date.plan-date { background: var(--plan-date-bg); color:var(--ds-text); }
 .timing-workspace .task-table tr :is(td,th).actual-date,.timing-workspace .drawer-date.actual-date { background: var(--actual-date-bg); color:var(--ds-text); }
-.timing-workspace .task-table th:is(.plan-date,.actual-date) { width:145px; }
+.timing-workspace .task-table th:is(.plan-date,.actual-date) { width:106px; }
 .timing-workspace .actual-end,.timing-workspace .actual-end input { font-weight:750; }
 .timing-workspace .drawer-date { border-radius:6px; padding:9px; }
 .timing-workspace .drawer-date strong { display:block; font-variant-numeric:tabular-nums; }

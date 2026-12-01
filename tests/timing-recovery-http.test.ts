@@ -28,12 +28,12 @@ test('E1 successful adoption with transport response lost is recovered by readin
  try{
   const created=await f.call('projects',{title:'Lost response',category:'Test',owner:'Synthetic',description:'Isolated',startDate:'2026-11-02',date:'2026-12-01',status:'计划中',progress:0},f.cookie);const p=created.data.id,base=`projects/${p}`;
   const lease=(await f.call(base+'/timing/draft/start',{},f.cookie)).data;
-  const task=await f.call(base+'/tasks',{leaseToken:lease.leaseToken,draftId:lease.draft.id,revision:lease.draft.revision,title:'Committed once',kind:'task',owner:'PM',duration:1,progress:0,start:'2026-11-02',predecessors:[]},f.cookie);assert.equal(task.status,200);
+  const task=await f.call(base+'/tasks',{leaseToken:lease.leaseToken,draftId:lease.draft.id,revision:lease.draft.revision,title:'Committed once',actualStart:'2026-11-02',actualEnd:'2026-11-03',kind:'task',owner:'PM',duration:1,progress:0,start:'2026-11-02',predecessors:[]},f.cookie);assert.equal(task.status,200);
   const body={leaseToken:lease.leaseToken,draftId:task.data.draft.id,revision:task.data.revision};
   proxy=createServer((req,res)=>{const upstream=request(f.base+'/api/'+base+'/timing/draft/adopt',{method:'POST',headers:{'Content-Type':'application/json',Cookie:f.cookie}},r=>{assert.equal(r.statusCode,200);r.resume();r.on('end',()=>res.destroy());});req.pipe(upstream);});
   await new Promise<void>(ok=>proxy!.listen(0,'127.0.0.1',ok));const address=proxy.address() as any;
   await assert.rejects(fetch(`http://127.0.0.1:${address.port}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
-  const read=await f.call(base+'/timing',undefined,f.cookie);assert.equal(read.status,200);assert.equal(read.data.draft,null);assert.ok(read.data.tasks.some((t:any)=>t.title==='Committed once'));
+  const read=await f.call(base+'/timing',undefined,f.cookie);assert.equal(read.status,200);assert.equal(read.data.draft,null);assert.equal(read.data.tasks.find((t:any)=>t.title==='Committed once').actualEnd,'2026-11-03');
   const versions=(await f.call(base+'/timing/versions',undefined,f.cookie)).data.versions;assert.equal(versions.filter((v:any)=>v.kind==='version').length,1);
   const replay=await f.call(base+'/timing/draft/adopt',body,f.cookie);assert.equal(replay.status,200);assert.equal(replay.data.replayed,true);
   assert.deepEqual((await f.call(base+'/timing/versions',undefined,f.cookie)).data.versions,versions);

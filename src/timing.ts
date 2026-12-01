@@ -9,7 +9,7 @@ import type {TimingSnapshot,TaskMutationResponse,DraftMetadata,EditorLease} from
 type Options={projectId:string;user:any;settings:any;login:()=>void;editProject:()=>void;manageMembers:(editable:boolean)=>void;themeControl?:()=>string};
 type Row={task:Task;wbs:string;depth:number};
 const escape=(v:any='')=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const today=()=>new Date().toLocaleDateString('sv-SE');
+const today=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
 let controller:AbortController|undefined;
 export function unmountTiming(){controller?.abort();controller=undefined;}
 const viewStates=new Map<string,{collapsed:Set<string>;zoom:string;start:number|null}>();
@@ -222,7 +222,7 @@ export async function mountTiming(options:Options){
    if(!await mutate(id,body))return false;
   }
   if(edit?.dirty){const form=document.querySelector<HTMLFormElement>('#task-form');if(form&&!form.reportValidity()){saveError='请补全任务输入';updateSaveStatus();return false;}
-   const values:Partial<Task>=form?readTaskForm(form):{...edit.value};delete values.end;if(!edit.value.id)delete values.order;
+   const values:Partial<Task>=form?readTaskForm(form):{...edit.value};if(!reference())delete values.end;if(!edit.value.id)delete values.order;
    if(!await mutate(edit.value.id||undefined,values,edit.value.id?'PATCH':'POST','drawer'))return false;
   }
   return !saveError&&!refreshRequired;
@@ -404,8 +404,14 @@ export async function mountTiming(options:Options){
   const x=(date:string)=>((dateValue(date)-start)/DAY)*scale;
   const nodePositions=new Map(visible.map((r,i)=>[r.task.id,i]));let arrows='';
   for(const row of visible){const target=row.task;if(!target.start||(fit&&!taskRange(target)))continue;for(const dep of target.predecessors){const source=taskTree().byId.get(dep);if(!source?.end||(fit&&!taskRange(source))||!nodePositions.has(dep))continue;const x1=x(source.end)+scale,x2=x(target.start),y1=nodePositions.get(dep)!*44+22,y2=nodePositions.get(target.id)!*44+22;if(x1<0||x2>width)continue;const middle=Math.max(x1+10,Math.min(x2-9,x1+30));arrows+=`<path d="M ${x1} ${y1} H ${middle} V ${y2} H ${x2-3}" marker-end="url(#arrow)"/>`;}}
-  const todayX=x(today());
-  return `<div class="timeline-canvas ${fit?'project-timeline':''}" style="width:${width}px"><div class="time-header"><div class="month-bands">${bands}</div><div class="time-ticks">${ticks}</div></div><div class="timeline-rows" style="height:${visible.length*44}px;--day-width:${scale}px">${Array.from({length:fit&&scale<3?0:days},(_,i)=>!(historical?snapshot.schedulePolicy!.workweek.includes(new Date(start+i*DAY).getUTCDay()):isWorkday(start+i*DAY))?`<div class="weekend-band" style="left:${i*scale}px;width:${scale}px"></div>`:'').join('')}${fit?fit.ticks.slice(1).map(t=>`<div class="project-grid-line" style="left:${t.left}px"></div>`).join(''):''}${todayX>=0&&todayX<=width?`<div class="today-line" style="left:${todayX+scale/2}px"><span ${fit&&todayX>width-48?'style="left:auto;right:4px"':''}>今天</span></div>`:''}<svg class="dependency-lines" width="${width}" height="${visible.length*44}" aria-hidden="true"><defs><marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6"/></marker></defs>${arrows}</svg>${visible.map((row,i)=>{const t=row.task;let bar='';if(t.start&&t.end&&(!fit||taskRange(t))){const left=x(t.start),right=x(t.end)+scale;const clampedLeft=Math.max(0,left),clampedRight=Math.min(width,right);if(clampedRight>clampedLeft){const summary=t.kind==='summary',milestone=t.kind==='milestone';bar=`<div class="gantt-bar ${summary?'summary-bar':milestone?'milestone-bar':'task-bar'} ${t.status==='已取消'?'cancelled-bar':t.status==='已完成'?'finished-bar':''} ${!summary&&t.status!=='已取消'&&t.end<statusDate()&&t.progress<100?'late-bar':''}" data-bar="${t.id}" tabindex="0" role="button" aria-label="${escape(t.title)} ${t.start} 至 ${t.end}，完成 ${t.progress}%" title="${escape(t.title)} · ${t.start} → ${t.end}" style="left:${milestone?clampedLeft+scale/2-7:clampedLeft}px;width:${milestone?14:Math.max(4,clampedRight-clampedLeft-2)}px">${canEdit&&!summary&&!milestone?'<span class="resize-handle start-handle" data-handle="start"></span>':''}${!milestone?`<span class="bar-fill" style="width:${t.progress}%"></span><span class="bar-text" ${fit&&summary?`style="max-width:${width-clampedLeft}px"`:''}>${escape(t.title)}${!summary?' · '+t.progress+'%':''}</span>`:''}${canEdit&&!summary&&!milestone?'<span class="resize-handle end-handle" data-handle="end"></span>':''}</div>`;}else bar=`<button class="offscreen-task" data-focus-date="${t.start}">${left<0?'←':'→'} ${escape(t.title)} · ${t.start}</button>`;}else bar=`<button class="unscheduled-task" data-select="${t.id}">${t.kind==='summary'?'添加子任务后自动汇总':'点击设置日期'} · 未排期</button>`;return `<div class="timeline-row ${t.kind==='summary'?'summary-timeline-row':''} ${selected===t.id?'selected-row':''}" data-timeline-row="${t.id}">${bar}</div>`;}).join('')}</div></div>`;
+  const todayX=x(statusDate());
+  return `<div class="timeline-canvas ${fit?'project-timeline':''}" style="width:${width}px"><div class="time-header"><div class="month-bands">${bands}</div><div class="time-ticks">${ticks}</div></div><div class="timeline-rows" style="height:${visible.length*44}px;--day-width:${scale}px">${Array.from({length:fit&&scale<3?0:days},(_,i)=>!(historical?snapshot.schedulePolicy!.workweek.includes(new Date(start+i*DAY).getUTCDay()):isWorkday(start+i*DAY))?`<div class="weekend-band" style="left:${i*scale}px;width:${scale}px"></div>`:'').join('')}${fit?fit.ticks.slice(1).map(t=>`<div class="project-grid-line" style="left:${t.left}px"></div>`).join(''):''}${todayX>=0&&todayX<=width?`<div class="today-line" style="left:${todayX+scale/2}px"><span ${fit&&todayX>width-48?'style="left:auto;right:4px"':''}>${statusDate()===today()?'今天':'状态日'}</span></div>`:''}<svg class="dependency-lines" width="${width}" height="${visible.length*44}" aria-hidden="true"><defs><marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6"/></marker></defs>${arrows}</svg>${visible.map((row,i)=>{const t=row.task;let bar='';if(t.start&&t.end&&(!fit||taskRange(t))){const left=x(t.start),right=x(t.end)+scale;const clampedLeft=Math.max(0,left),clampedRight=Math.min(width,right);if(clampedRight>clampedLeft){const summary=t.kind==='summary',milestone=t.kind==='milestone',barWidth=clampedRight-clampedLeft,external=!summary&&(milestone||barWidth<Math.min(130,Math.max(42,t.title.length*6)));bar=`<div class="gantt-bar ${summary?'summary-bar':milestone?'milestone-bar':'task-bar'} ${t.status==='已取消'?'cancelled-bar':t.status==='已完成'?'finished-bar':''} ${!summary&&t.status!=='已取消'&&t.end<statusDate()&&t.progress<100?'late-bar':''}" data-bar="${t.id}" tabindex="0" role="button" aria-label="${escape(t.title)} ${t.start} 至 ${t.end}，完成 ${t.progress}%" title="${escape(t.title)} · ${t.start} → ${t.end}" style="left:${milestone?clampedLeft+scale/2-7:clampedLeft}px;width:${milestone?14:Math.max(4,clampedRight-clampedLeft-2)}px">${canEdit&&!summary&&!milestone?'<span class="resize-handle start-handle" data-handle="start"></span>':''}${!milestone?`<span class="bar-fill" style="width:${t.progress}%"></span><span class="bar-text" ${external?'hidden':''} ${fit&&summary?`style="max-width:${width-clampedLeft}px"`:''}>${escape(t.title)}${!summary?' · '+t.progress+'%':''}</span>`:''}${canEdit&&!summary&&!milestone?'<span class="resize-handle end-handle" data-handle="end"></span>':''}</div>`;
+    if(external){
+      const right=Math.min(width,clampedRight+(milestone?8:4)),onRight=width-right>=Math.min(160,t.title.length*7)||clampedLeft<60;
+      const side=onRight?'left:'+right+'px;max-width:'+(width-right)+'px':'right:'+(width-clampedLeft+5)+'px;max-width:'+Math.max(0,clampedLeft-6)+'px';
+      bar+='<button class="gantt-label" style="'+side+'" data-select="'+t.id+'" title="'+escape(t.title)+'">'+escape(t.title)+'</button>';
+    }
+  }else bar=`<button class="offscreen-task" data-focus-date="${t.start}">${left<0?'←':'→'} ${escape(t.title)} · ${t.start}</button>`;}else bar=`<button class="unscheduled-task" data-select="${t.id}">${t.kind==='summary'?'添加子任务后自动汇总':'点击设置日期'} · 未排期</button>`;return `<div class="timeline-row ${t.kind==='summary'?'summary-timeline-row':''} ${selected===t.id?'selected-row':''}" data-timeline-row="${t.id}">${bar}</div>`;}).join('')}</div></div>`;
  }
  function labelDate(date:string|null){return date||'未排期';}
 
@@ -556,7 +562,7 @@ export async function mountTiming(options:Options){
   on('#task-retry','click',()=>{if(!edit)return;edit.useReviewedVersion();render();});
   on('#task-form','submit',async e=>{
    e.preventDefault();if(busy){notify('正在保存，请等待结果');return;}captureDraft();if(!edit)return;
-   const values=readTaskForm(e.currentTarget as HTMLFormElement);delete values.end;const taskId=edit.value.id||undefined;
+   const values=readTaskForm(e.currentTarget as HTMLFormElement);if(!reference())delete values.end;const taskId=edit.value.id||undefined;
    await mutate(taskId,values,taskId?'PATCH':'POST','drawer');
   });
   on('#task-form select[name="status"]','change',e=>{
@@ -571,7 +577,10 @@ export async function mountTiming(options:Options){
    const form=document.querySelector('#task-form') as HTMLFormElement,fields=form.elements;
    const start=fields.namedItem('start') as HTMLInputElement,end=fields.namedItem('end') as HTMLInputElement,duration=fields.namedItem('duration') as HTMLInputElement,kind=fields.namedItem('kind') as HTMLSelectElement;
    if(!start||!end||!duration)return;
-   if(reference()){if(kind.value==='milestone'){if(e.target.name==='end')start.value=end.value;else end.value=start.value;}captureDraft();return;}
+   if(reference()){
+     if(kind.value==='milestone'){if(e.target.name==='end')start.value=end.value;else end.value=start.value;}
+     captureDraft();return;
+   }
    try{if(kind.value==='milestone'){duration.value='0';end.value=start.value;}else if(start.value){start.value=nextWorkday(start.value);if(e.target.name==='end'&&end.value)duration.value=String(workdays(start.value,end.value));else end.value=finish(start.value,Math.max(1,Number(duration.value)));}form.querySelector('.form-error')!.textContent='';}catch(error:any){form.querySelector('.form-error')!.textContent=error.message;}
    captureDraft();
   });

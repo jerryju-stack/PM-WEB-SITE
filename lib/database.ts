@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
-import { template, schedule, projectProgress } from './schedule.ts';
+import { template, schedule, projectProgress, projectStatus, retainSourceReferences } from './schedule.ts';
 import { applyMigrations } from './migrations.ts';
 import type { Task, TimingData } from './schedule.ts';
 import { audit } from './audit.ts';
@@ -60,7 +60,7 @@ export function openStore(directory: string) {
     const row=prepared('SELECT value FROM meta WHERE key=?').get('timing-plan:'+id);
     return row?JSON.parse(String(row.value)):undefined;
   };
-  function saveTasks(projectId: string, values: Task[], expected?: number, context?: WriteContext, committed?:()=>void, preserveRemoved=false, timing=timingData(projectId)) {
+  function saveTasks(projectId: string, values: Task[], expected?: number, context?: WriteContext, committed?:()=>void, preserveRemoved=false, timing:TimingData|null|undefined=timingData(projectId)) {
     return transaction(() => {
       if (!get('projects',projectId)) throw Object.assign(Error('项目不存在'), { status: 404 });
       if (values.some(t => t.projectId !== projectId)) throw Error('任务必须属于本项目');
@@ -68,7 +68,7 @@ export function openStore(directory: string) {
       const beforeProject=get('projects',projectId),beforeTasks = tasks(projectId), beforeRevision = revision(projectId);
       const beforeAttachments = prepared('SELECT a.* FROM attachments a JOIN tasks t ON a.task_id=t.id WHERE t.project_id=?').all(projectId) as any[];
       const hadLeaves = beforeTasks.some(t => t.kind !== 'summary');
-      const normalized = schedule(values,timing), ids = new Set(normalized.map(t => t.id)),beforeById=new Map(beforeTasks.map(t=>[t.id,t]));
+      const normalized = schedule(values,timing??undefined), ids = new Set(normalized.map(t => t.id)),beforeById=new Map(beforeTasks.map(t=>[t.id,t]));
       if(prepared('SELECT 1 FROM tasks WHERE id IN(SELECT value FROM json_each(?)) AND project_id<>? LIMIT 1').get(JSON.stringify([...ids]),projectId))throw Error('任务 ID 属于其他项目');
       for (const t of normalized) prepared('INSERT INTO tasks(id,project_id,parent_id,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id,data=excluded.data,archived=0').run(t.id,projectId,t.parentId,JSON.stringify(t));
       for (const old of beforeTasks) if (!ids.has(old.id)) {
@@ -79,7 +79,7 @@ export function openStore(directory: string) {
       for (const t of normalized) for (const predecessor of t.predecessors) prepared('INSERT INTO dependencies VALUES(?,?)').run(t.id,predecessor);
       prepared('UPDATE projects SET revision=revision+1 WHERE id=?').run(projectId);
       const project = get('projects',projectId), leaves=normalized.filter(t=>t.kind!=='summary');
-      if (leaves.length) { project.progress=projectProgress(normalized); project.status=project.progress===100?'已完成':project.progress>0?'进行中':'计划中'; put('projects',project); }
+      if (leaves.length) { project.progress=projectProgress(normalized,timing??undefined); project.status=projectStatus(normalized,project.progress,timing??undefined); put('projects',project); }
       else if (hadLeaves) { project.progress=0;project.status='计划中';put('projects',project); }
       const versions = { projectId, revisionBefore: beforeRevision, revisionAfter: revision(projectId) };
       audit(db,context,'projects',projectId,beforeProject,get('projects',projectId),{...versions,version:beforeProject.version});
@@ -89,7 +89,8 @@ export function openStore(directory: string) {
       }
       for (const task of beforeTasks) if (!ids.has(task.id)) audit(db,context,'tasks',task.id,task,null,versions);
       for (const row of beforeAttachments) if (!prepared('SELECT 1 FROM attachments WHERE id=?').get(row.id)) audit(db,context,'attachments',row.id,row,null,versions);
-      if(timing) prepared('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run('timing-plan:'+projectId,JSON.stringify(timing));
+      if(timing) prepared('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run('timing-plan:'+projectId,JSON.stringify(retainSourceReferences(timing,ids)));
+      else if(timing===null)prepared('DELETE FROM meta WHERE key=?').run('timing-plan:'+projectId);
       committed?.();
       return normalized;
     });

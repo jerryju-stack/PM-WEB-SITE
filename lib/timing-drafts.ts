@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Store } from './database.ts';
 import type { WriteContext } from './audit.ts';
 import type { Task, TimingData } from './schedule.ts';
-import { schedule, projectProgress } from './schedule.ts';
+import { schedule, projectProgress, projectStatus, retainSourceReferences } from './schedule.ts';
 import { invalid, objectInput, versionInput } from './contracts.ts';
 import { timingVersions, comparePlans, policyFor } from './timing-versions.ts';
 import type { PlanSnapshot } from './timing-versions.ts';
@@ -36,8 +36,8 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
  function plan(p:string,d=row(p)):PlanSnapshot {
   if(!d)invalid('草稿不存在',404);
   const current=plans.current(p),{tasks,timing}=decodeDraft(d.payload),leaves=tasks.filter(t=>t.kind!=='summary');
-  const progress=projectProgress(tasks);
-  return {...current,timing,schedulePolicy:policyFor(timing),project:{...current.project,taskRevision:d.revision,...(leaves.length?{progress,status:progress===100?'已完成':progress>0?'进行中':'计划中'}:{})},tasks};
+  const progress=projectProgress(tasks,timing);
+  return {...current,timing,schedulePolicy:policyFor(timing),project:{...current.project,taskRevision:d.revision,...(leaves.length?{progress,status:projectStatus(tasks,progress,timing)}:{})},tasks};
  }
  function archive(p:string,snapshot:PlanSnapshot,kind:'unadopted'|'previous',c:WriteContext,sourceVersion:string|null,sourceRevision:number) {
   const id=randomUUID();store.db.prepare('INSERT INTO timing_archives(id,project_id,kind,name,reason,saved_at,actor_uid,actor_name,revision,project_version,snapshot,source_version,source_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -79,7 +79,7 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
   return store.transaction(()=>{
    const d=checkedDraft(p,b,c),context=timing??decodeDraft(d.payload).timing,normalized=prepared?tasks:schedule(tasks,context);
    if(normalized.some(t=>t.projectId!==p))invalid('任务必须属于本项目');
-   const payload=encodeDraft(normalized,context);beforeCommit?.();
+   const payload=encodeDraft(normalized,context && retainSourceReferences(context,new Set(normalized.map(t=>t.id))));beforeCommit?.();
    // A lease can expire while synchronous normalization/serialization is running.
    // Recheck at the write boundary even though no other request can interleave here.
    checkedDraft(p,b,c);
@@ -124,7 +124,7 @@ export function timingDrafts(store:Store,now=()=>Date.now()) {
    recordHistory(store.db,'version',id,p,current);
    audit(store.db,c,'timing-versions',id,null,{projectId:p,sequence,sourceVersion:d.source_version,sourceRevision:d.source_revision});
    result={changed:true,revision:store.revision(p),versionId:id,sequence};finish(result,id);
-  },true,proposed.timing);
+  },true,proposed.timing??null);
   return result;
  }
  return {state,start,heartbeat,release,check,view,save,savePrepared,mutate,adopt,plan};

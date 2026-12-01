@@ -1,7 +1,7 @@
 // Pure file/plan computation. This module never opens SQLite or authorizes a request.
 import {randomUUID} from 'node:crypto';
 import type {Task,TimingData} from './schedule.ts';
-import {schedule,workdays,nextWorkday,template} from './schedule.ts';
+import {schedule,workdays,nextWorkday,template,retainSourceReferences} from './schedule.ts';
 import {comparePlans,policyFor} from './timing-versions.ts';
 import {objectInput,invalid} from './contracts.ts';
 import {exportWorkbook,readWorkbook,orderedTasks} from './timing-workbook.ts';
@@ -15,7 +15,7 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
   const parsed=body.format==='xml'?readProjectXml(Buffer.from(body.file as string,'base64')):readWorkbook(Buffer.from(body.file as string,'base64'),signingKey),old=before.tasks,byId=new Map(old.map(t=>[t.id,t])),issues:InputIssue[]=[...parsed.issues],isNew=body.mode==='new';
   const v3=('v3' in parsed ? parsed.v3 : undefined) as ParsedV3|undefined;
   const sameProject=parsed.source?.projectId===projectId;
-  const policy=v3?(sameProject?parsed.source?.policy??before.schedulePolicy.id:'input-dates-v3'):before.schedulePolicy.id;
+  const policy=v3?(sameProject&&parsed.source?.policy?parsed.source.policy:'input-dates-v3'):before.schedulePolicy.id;
   const reference=policy==='input-dates-v3';
   if(isNew&&old.length&&JSON.stringify(old)!==JSON.stringify(template(projectId)))invalid('建立新计划仅适用于空计划或未编辑的默认八阶段；请选择更新现有计划');
   const issue=(row:number,field:string,message:string)=>issues.push({sheet:'任务编辑',row,field,message});
@@ -58,7 +58,7 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
     if(row.start&&row.end&&row.end>=row.start){try{duration=row.kind==='milestone'?0:workdays(reference?row.start:nextWorkday(row.start),row.end);if(!reference && row.kind!=='milestone'&&duration<1)issue(row.row,'输入结束','日期范围内没有工作日');}catch(e:any){issue(row.row,'输入日期',e.message);}}
    }
    if(!reference&&summary&&predecessors.length)issue(row.row,'前置任务 WBS','汇总阶段不能设置前置任务');
-   const task:Task={...(original??{notes:'',status:'计划中'}),...(body.format==='xml'&&typeof row.raw.notes==='string'?{notes:row.raw.notes}:{}),id,projectId,parentId:parent?rowId.get(parent.row)!:null,order:position.get(row.row)!,title:row.title,owner:row.owner,kind:summary?'summary':row.kind,start:row.start,end:row.end,duration,progress:row.progress,predecessors};
+   const task:Task={...(original??{notes:'',status:'计划中'}),...(body.format==='xml'&&typeof row.raw.notes==='string'?{notes:row.raw.notes}:{}),id,projectId,parentId:parent?rowId.get(parent.row)!:null,order:(!isNew&&v3?byId.get(existingByWbs.get(row.wbs)?.[0]?.id??'')?.order:undefined)??position.get(row.row)!,title:row.title,owner:row.owner,kind:summary?'summary':row.kind,start:row.start,end:row.end,duration,progress:row.progress,predecessors};
    if(v3){
      task.actualStart=row.actualStart??null;task.actualEnd=row.actualEnd??null;
      if(row.source)task.source={...row.source,...(summary?{summaryProgress:row.progress}:{}),...(summary&&row.source.status==='In Progress'?{summaryStart:row.raw.summaryStart}:{})};
@@ -80,21 +80,50 @@ export function computePreview(input:Extract<FileTask,{kind:'preview'}>){
   for(const t of retained)visit(t.id);
   if(!reference)for(const t of retained)for(const id of t.predecessors)if(retainedById.get(id)?.kind==='summary')issue(rowFor(t.id),'前置任务 WBS','前置任务不能为汇总阶段');
   let timing=before.timing;
-  if(v3 && (reference||v3.details.length||before.timing)){
-    const details=v3.details.map(values=>({values,taskIds:String(values[16]).split(/[,，;；\s]+/).filter(Boolean).flatMap(w=>{
-      const row=byWbs.get(w);return row?[rowId.get(row.row)!]:[];
-    })}));
-    timing={policy:reference?'input-dates-v3':'weekday-fs-v1',statusDate:v3.statusDate,...(v3.sourceDate?{sourceDate:v3.sourceDate}:{}),details} satisfies TimingData;
+  if(v3 && (reference||v3.details.length||v3.view||before.timing)){
+    const priorRows=new Map(before.timing?.details.map(d=>[String(d.values[0]),d]));
+    const exportedCodes=new Map(parsed.rows.filter(r=>r.identity&&r.exportWbs).map(r=>[r.identity!,r.exportWbs!]));
+    const importedByIdentity=new Map(parsed.rows.filter(r=>r.identity).map(r=>[r.identity!,rowId.get(r.row)!]));
+    const details=v3.details.map((cells,i)=>{
+      const values=[...cells],taskIds:string[]=[],unmatched:string[]=[];
+      const previous=priorRows.get(String(values[0]));
+      const codes=String(values[16]).split(/[,，;；\s]+/).filter(Boolean);
+      const priorCodes=previous?.taskIds.map(id=>exportedCodes.get(id));
+      const priorUnmatched=String(previous?.values[16]??'').split(/[,，;；\s]+/).filter(Boolean);
+      // If Q still matches the signed export, a WBS rename follows the task identity.
+      // An explicit change to Q uses the WBS values in the edited file.
+      if(sameProject && previous && priorCodes?.length && JSON.stringify([...priorCodes,...priorUnmatched])===JSON.stringify(codes)){
+        taskIds.push(...previous.taskIds.map(id=>importedByIdentity.get(id)??id));
+        unmatched.push(...priorUnmatched);
+      }else for(const w of codes){
+        const match=byWbs.get(w);
+        if(match)taskIds.push(rowId.get(match.row)!);else unmatched.push(w);
+      }
+      values[16]=unmatched.join(', ');
+      const outline=v3.outlines?.[i],literalColumns=v3.literalColumns?.[i];
+      return {values,taskIds,...(outline?{outline}:{}),...(literalColumns?.length?{literalColumns}:{})};
+    });
+    timing={policy:reference?'input-dates-v3':'weekday-fs-v1',statusDate:v3.statusDate,...(v3.view?{view:v3.view}:{}),...(v3.sourceDate?{sourceDate:v3.sourceDate}:{}),details} satisfies TimingData;
   }
+  if(timing && deletions.size)timing=retainSourceReferences(timing,new Set(retainedById.keys()));
   let normalized=retained;
   if(!issues.length){try{normalized=schedule(retained,timing);}catch(e:any){issue(10,'层级 / 依赖 / 排期',e.message);}}
   const comparison=comparePlans(before,{...before,tasks:normalized,timing,schedulePolicy:policyFor(timing)});
   const normalizedById=new Map(normalized.map(t=>[t.id,t])),importedIds=new Set(rowId.values());
   const dates=inputDates.map(r=>{const t=normalizedById.get(r.id);return {...r,finalStart:t?.start??null,finalEnd:t?.end??null,deleted:deletions.has(r.id),shifted:!!t&&(t.start!==r.inputStart||t.end!==r.inputEnd)};});
   for(const t of normalized)if(!importedIds.has(t.id)){const b=byId.get(t.id);if(b&&(b.start!==t.start||b.end!==t.end))dates.push({row:0,id:t.id,wbs:'保留项',title:t.title,inputStart:b.start,inputEnd:b.end,finalStart:t.start,finalEnd:t.end,deleted:false,shifted:true});}
-  const result={issues,matches,warnings:[...('warnings' in parsed?parsed.warnings:[]),...(policy!==before.schedulePolicy.id?['采用后切换为输入计划日期和记录型前置；任务周末日期按输入保留。']:[])],source:parsed.source??null,mode:isNew?'new':'update',comparison,dates,deletions:[...deletions].map(id=>({id,title:byId.get(id)?.title??tasks.find(t=>t.id===id)?.title??id})),affectedDependencies,revision:before.project.taskRevision,projectVersion:before.project.version,existing,requiresMapping:matches.some(m=>m.choiceRequired),previewId:null as string|null};
+  let renumbered:{id:string;before:string;after:string;dependencies:string[];sourceRows:(string|number)[]}[]=[];
+  if(v3&&!issues.length&&!isNew){
+    const finalWbs=new Map(orderedTasks(normalized).map(r=>[r.task.id,r.wbs]));
+    renumbered=existing.flatMap(({id,wbs})=>{
+      const after=finalWbs.get(id);if(!after||after===wbs)return [];
+      return [{id,before:wbs,after,dependencies:normalized.filter(t=>t.predecessors.includes(id)).map(t=>finalWbs.get(t.id)!),
+        sourceRows:timing?.details.filter(d=>d.taskIds.includes(id)).map(d=>d.values[0])??[]}];
+    });
+  }
+  const result={...(renumbered.length?{renumbered}:{}),issues,matches,warnings:[...('warnings' in parsed?parsed.warnings:[]),...(policy!==before.schedulePolicy.id?['采用后切换为输入计划日期和记录型前置；任务周末日期按输入保留。']:[])],source:parsed.source??null,mode:isNew?'new':'update',comparison,dates,deletions:[...deletions].map(id=>({id,title:byId.get(id)?.title??tasks.find(t=>t.id===id)?.title??id})),affectedDependencies,revision:before.project.taskRevision,projectVersion:before.project.version,existing,requiresMapping:matches.some(m=>m.choiceRequired),previewId:null as string|null};
 
- return {result,tasks:normalized,timing};
+ return {result,tasks:normalized,...(timing?{timing}:{})};
 }
 export async function computeFile(task:FileTask){
  if(task.kind==='preview')return computePreview(task);

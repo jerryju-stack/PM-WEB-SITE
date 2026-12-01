@@ -1,5 +1,6 @@
-import { cells,col,sheetParts,strings,textPart } from './timing-xml.ts';
+import { attr,cells,col,sheetParts,strings,textPart,worksheetXml } from './timing-xml.ts';
 import type {Cell} from './timing-xml.ts';
+import type {TimingData} from './schedule.ts';
 import {dateValue} from './schedule.ts';
 import type {InputIssue,InputRow,WorkbookSource} from './timing-workbook.ts';
 
@@ -16,18 +17,18 @@ export function inputDate(value:string|number){
  dateValue(date);return date;
 }
 export function sourceActual(values:(string|number)[],asOf:number){
- const [, ,status,progress,,,,,start,end,,, ,duration]=values;
+ const status=values[2],progress=values[3],start=values[8],end=values[9],duration=values[13];
  const rule=status==='In Progress' && Number(progress)>0 && !['0','0d'].includes(String(duration)) && typeof start==='number' && start<=asOf?'进行中，仅采用开始日'
    :status==='Cancelled'?'已取消':status!=='Complete'?'进行中，实际日期待确认':typeof start!=='number'||typeof end!=='number'?'源日期不完整'
    :end>asOf?'完成状态与未来日期冲突':start<=0||end<start?'源日期异常':'按已完成记录回填';
  return {rule,start:rule==='按已完成记录回填'||rule==='进行中，仅采用开始日'?start:'',end:rule==='按已完成记录回填'?end:''};
 }
-export type ParsedV3={statusDate:string;sourceDate?:string;details:(string|number)[][]};
-export function readV3(parts:Record<string,Uint8Array>,map:Map<string,Cell>,headerRow:number,source:WorkbookSource|undefined,identities:Map<string,string>){
+export type ParsedV3={statusDate:string;view?:TimingData['view'];sourceDate?:string;details:(string|number)[][]; outlines?:number[]; literalColumns?:number[][]};
+export function readV3(parts:Record<string,Uint8Array>,map:Map<string,Cell>,headerRow:number,source:WorkbookSource|undefined,identities:Map<string,string>,exportWbs:Map<string,string>){
  const rows:InputRow[]=[],issues:InputIssue[]=[],paths=sheetParts(parts),ss=strings(parts);
  const issue=(row:number,field:string,message:string,sheet='任务编辑')=>issues.push({sheet,row,field,message});
  const read=(sheet:string)=>{const part=paths.get(sheet);if(!part)issue(1,'工作表','缺少「'+sheet+'」',sheet);return cells(part?textPart(parts,part):'',ss);};
- const view=read('Timing浏览'),detail=read('5252执行明细');if(!paths.has('排期计算'))issue(1,'工作表','缺少排期计算');
+ const view=read('Timing浏览'),detail=read('5252执行明细');if(!paths.has('排期计算'))issue(1,'工作表','缺少排期计算','排期计算');
  function columns(cells:Map<string,Cell>,row:number,headers:string[],sheet:string) {
    return headers.map((header,i)=>{
      const found=[...cells.values()].filter(c=>c.value===header && Number(c.ref.replace(/\D/g,''))===row);
@@ -38,15 +39,36 @@ export function readV3(parts:Record<string,Uint8Array>,map:Map<string,Cell>,head
  const indexes=columns(map,headerRow,editHeaders,'任务编辑'), detailCols=columns(detail,7,detailHeaders,'5252执行明细');
  const date=(value:string|number,row:number,field:string,sheet='任务编辑')=>{try{return inputDate(value);}catch{issue(row,field,'请输入有效 Excel 日期或 YYYY-MM-DD（2000–2100 年）',sheet);return null;}};
  const statusDate=date(view.get('B4')?.value??'',4,'B4 状态日期','Timing浏览')??new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
+ const settings:NonNullable<TimingData['view']>={};
+ const dropdown=(ref:string,choices:string[])=>{
+   const value=String(view.get(ref)?.value??choices[0]);
+   if(!choices.includes(value))issue(Number(ref.slice(1)),ref,'请选择 '+choices.join(' / '),'Timing浏览');
+   return value;
+ };
+ const scale=dropdown('B3',['全项目','日','周','月']),origin=dropdown('D3',['项目开始','今天','手动']),level=dropdown('D5',['全部','1级','2级','3级','仅里程碑']);
+ const offset=Number(view.get('F3')?.value??0),manualStart=date(view.get('B5')?.value??'',5,'B5 手动起点','Timing浏览');
+ if(!Number.isInteger(offset)||Math.abs(offset)>10000)issue(3,'F3 偏移格数','请输入 -10000 至 10000 的整数','Timing浏览');
+ if(scale!=='全项目')settings.scale=scale;
+ if(origin!=='项目开始')settings.origin=origin;
+ if(offset)settings.offset=offset;
+ if(manualStart!==statusDate)settings.manualStart=manualStart;
+ if(level!=='全部')settings.level=level;
  const sourceDate=date(detail.get('K3')?.value??'',3,'K3 源表导出日期','5252执行明细');
  const rowNumbers=(sheet:Map<string,Cell>,min:number)=>[...new Set([...sheet.keys()].map(ref=>Number(ref.replace(/\D/g,''))).filter(n=>n>min))].sort((a,b)=>a-b);
  const details:(string|number)[][]=[],detailIds=new Set<string>();
+ const literalColumns:number[][]=[],outlines:number[]=[],outlineByRow=new Map<number,number>();
+ const detailXml=worksheetXml(textPart(parts,paths.get('5252执行明细')??''));
+ for(const match of detailXml.matchAll(/<row\b([^>]*)>/g))outlineByRow.set(Number(attr(match[1],'r')),Number(attr(match[1],'outlineLevel'))||0);
  for(const r of rowNumbers(detail,7)){
-   const values=detailCols.map(c=>detail.get(c+r)?.value??'');if(values.every(v=>v===''))continue;
+   const values=detailCols.map(c=>detail.get(c+r)?.value??'');if(values.every((v,i)=>v===''||([6,7,10].includes(i)&&!!detail.get(detailCols[i]+r)?.formula)))continue;
    if(!values[0]||detailIds.has(String(values[0])))issue(r,'原行号','来源行号须唯一且非空','5252执行明细');detailIds.add(String(values[0]));
    const calc=sourceActual(values,sourceDate?Date.parse(sourceDate)/86400000+25569:0);
-   for(const [i,v] of [[6,calc.start],[7,calc.end],[10,calc.rule]] as const)if(detail.get(detailCols[i]+r)?.formula)values[i]=v;
-   details.push(values);
+   const hasFormula=(i:number)=>!!detail.get(detailCols[i]+r)?.formula;
+   if(hasFormula(10))values[10]=calc.rule;
+   if(hasFormula(6))values[6]=['按已完成记录回填','进行中，仅采用开始日'].includes(String(values[10]))?values[8]:'';
+   if(hasFormula(7))values[7]=values[10]==='按已完成记录回填'?values[9]:'';
+   literalColumns.push([6,7,10].filter(i=>!hasFormula(i)));
+   details.push(values);outlines.push(outlineByRow.get(r)??0);
  }
  const sourceRows=new Map(details.map(v=>[String(v[0]),v]));
  const calculatedInputs=new Map<number,string[]>(),wbsSet=new Set<string>();
@@ -75,9 +97,9 @@ export function readV3(parts:Record<string,Uint8Array>,map:Map<string,Cell>,head
    const taskSource=sourceRow!==''||status||note?{row:sourceRow,status,note}:undefined;
    rows.push({row,wbs,title,owner:String(v(2)),start:dates[0],end:dates[1],actualStart:dates[2],actualEnd:dates[3],
      progress:Number((progress*100).toPrecision(15)),kind:v(10)==='里程碑'?'milestone':'task',operation,predecessors:String(v(9)).split(/[,，;；\s]+/).filter(Boolean),
-     identity:identities.get(indexes[17]+row),source:taskSource,raw:{summaryStart:from&&status==='In Progress'?date(from[6],row,'来源实际开始'):null}});
+     identity:identities.get(indexes[17]+row),exportWbs:exportWbs.get(indexes[17]+row),source:taskSource,raw:{summaryStart:from&&status==='In Progress'?date(from[6],row,'来源实际开始'):null}});
  }
  for(const r of rows)if(calculatedInputs.has(r.row)&&![...wbsSet].some(w=>w.startsWith(r.wbs+'.')))issue(r.row,'日期','只有汇总行允许引用排期计算');
  if(rows.length>120)issue(rows[120].row,'WBS','超出新版模板 120 项容量；未截断任务');
- return {rows,issues,source,v3:{statusDate,...(sourceDate?{sourceDate}:{}),details} as ParsedV3};
+ return {rows,issues,source,v3:{statusDate,...(Object.keys(settings).length?{view:settings}:{}),...(sourceDate?{sourceDate}:{}),details,outlines,literalColumns} as ParsedV3};
 }

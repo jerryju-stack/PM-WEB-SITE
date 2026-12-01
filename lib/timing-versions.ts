@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './database.ts';
 import type { WriteContext } from './audit.ts';
@@ -144,7 +145,18 @@ export function comparePlans(from:PlanSnapshot,to:PlanSnapshot) {
   }
   const projectChanges:PlanChange[]=[];
   if(from.schedulePolicy.id!==to.schedulePolicy.id)projectChanges.push({field:'policy',label:'排期口径',before:from.schedulePolicy.dependency,after:to.schedulePolicy.dependency});
-  if(JSON.stringify(from.timing)!==JSON.stringify(to.timing))projectChanges.push({field:'timing',label:'状态日期 / 来源明细',before:(from.timing?.statusDate??'')+' · '+(from.timing?.details.length??0)+' 行',after:(to.timing?.statusDate??'')+' · '+(to.timing?.details.length??0)+' 行'});
+  for(const [field,label] of [['statusDate','状态日期'],['sourceDate','来源日期']] as const){
+    const before=from.timing?.[field],after=to.timing?.[field];
+    if(before!==after)projectChanges.push({field,label,before:before??'空',after:after??'空'});
+  }
+  const priorDetails=from.timing?.details??[],nextDetails=to.timing?.details??[];
+  if(!isDeepStrictEqual(priorDetails,nextDetails)){
+    const priorRows=new Map(priorDetails.map(r=>[String(r.values[0]),r]));
+    const modified=nextDetails.filter(r=>!isDeepStrictEqual(r,priorRows.get(String(r.values[0])))).length;
+    projectChanges.push({field:'timing',label:'来源明细',before:priorDetails.length+' 行',after:nextDetails.length+' 行（新增或修改 '+modified+' 行）'});
+  }
+  const viewSummary=(t?:TimingData)=>[t?.view?.scale??'全项目',t?.view?.origin??'项目开始','偏移 '+(t?.view?.offset??0),t?.view?.manualStart===undefined?t?.statusDate:t.view.manualStart??'空',t?.view?.level??'全部'].join(' · ');
+  if(!isDeepStrictEqual(from.timing?.view,to.timing?.view))projectChanges.push({field:'view',label:'Excel 浏览设置',before:viewSummary(from.timing),after:viewSummary(to.timing)});
   for(const field of ['title','description','owner','category','startDate','date','status','progress','content'] as const)if(from.project[field]!==to.project[field])projectChanges.push({field,label:({title:'项目名称',description:'项目说明',owner:'项目负责人',category:'项目分类',startDate:'项目开始',date:'项目结束',status:'项目状态',progress:'项目进度',content:'项目正文'})[field],before:String(from.project[field]??''),after:String(to.project[field]??'')});
   return {summary,differences,projectChanges,dateBasis:'日期偏移 = 目标日期 − 来源日期，按 UTC 日历日计算；正数表示延后，负数表示提前，未排期不计算偏移。工期使用快照中的工作日数。层级包含 WBS、父任务和排序变化。比较当前计划时仅包含服务器已保存数据，不包含本地草稿。'};
 }

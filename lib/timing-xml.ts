@@ -37,7 +37,7 @@ export function cells(source:string,ss:string[]=[]){
  const out=new Map<string,Cell>(),masters=new Map<string,{ref:string;f:string}>();
  for(const m of worksheetXml(source).matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
   const ref=attr(m[1],'r'),body=m[2]??'',f=/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/.exec(body),v=unxml(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body)?.[1]??'');
-  const type=attr(m[1],'t');let value:string|number=type==='s'?ss[+v]??'':type==='inlineStr'?[...body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(x=>unxml(x[1])).join(''):v!==''&&!['str','e'].includes(type)?Number(v):v;
+  const type=attr(m[1],'t');let value:string|number=type==='s'?ss[+v]??'':type==='inlineStr'?[...body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(x=>unxml(x[1])).join(''):v!==''&&!['str','e','d'].includes(type)?Number(v):v;
   let formula=f?.[2]===undefined?undefined:unxml(f[2]);
   if(f&&attr(f[1],'t')==='shared'){
    const si=attr(f[1],'si');if(formula)masters.set(si,{ref,f:formula});else{const master=masters.get(si);if(!master)throw Error('Excel 共享公式无效');formula=translate(master.f,master.ref,ref);}
