@@ -1,6 +1,9 @@
 import {applyOfflineMappings} from './finance-bom-mappings.ts';
 import type {DatabaseSync} from "node:sqlite";
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
+import {canonicalFinance,financeDigest} from './finance-canonical.ts';
+import {encodeFinanceChange,financeHistory,financeHistoryEntry} from './finance-history.ts';
+export {canonicalFinance,financeDigest} from './finance-canonical.ts';
 import type {Store} from './database.ts';
 import {accountByUid} from './accounts.ts';
 import {policy} from './policy.ts';
@@ -44,12 +47,6 @@ import {financeCurrencyScales,fxEquivalences} from './finance-fx.ts';
 import {compareFinanceFx,displayFinance,financeFxBasis,financeFxModes} from './finance-fx-report.ts';
 import type {FinanceFxMode} from './finance-fx-report.ts';
 
-export function canonicalFinance(value:any):string {
-  if(Array.isArray(value))return '['+value.map(canonicalFinance).join(',')+']';
-  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonicalFinance(value[k])).join(',')+'}';
-  return JSON.stringify(value);
-}
-export const financeDigest=(v:any)=>createHash('sha256').update(canonicalFinance(v)).digest('hex');
 const dimensions=['products','markets','lines','periods'] as const;
 const parse=(v:any)=>JSON.parse(String(v));
 const noAccess=()=>invalid('Finance project unavailable',404);
@@ -302,11 +299,12 @@ export function financeService(store:Store) {
   }
   function evidence(live:any,p:string,id:string,op:string,body:any,before:any,after:any,revBefore:number|null,revAfter:number,context:WriteContext):FinanceWriteResult {
     const changeSetId=randomUUID(),hash=financeDigest(after),now=new Date().toISOString();
+    const beforeHash=before?financeDigest(before):null;
     insert('changes',{id:changeSetId,project_id:p,version_id:id,operation:op,revision_before:revBefore,revision_after:revAfter,actor_uid:live.uid,
-      reason:body.reason,occurred_at:now,before_sha256:before?financeDigest(before):null,after_sha256:hash,payload_json:canonicalFinance({before,after})});
+      reason:body.reason,occurred_at:now,before_sha256:beforeHash,after_sha256:hash,payload_json:encodeFinanceChange(db,p,id,op,beforeHash,before,after,revAfter,revBefore)});
     // Actor identity is derived from the live account; callers cannot forge audit attribution.
     audit(db,{...context,actorId:live.uid,actorUid:live.uid,actorName:live.name},'finance',id,
-      before?{id,revision:revBefore,snapshotSha256:financeDigest(before)}:null,
+      before?{id,revision:revBefore,snapshotSha256:beforeHash}:null,
       {id,projectId:p,revision:revAfter,snapshotSha256:hash,changeSetId,status:version(p,id).status},{projectId:p,revisionBefore:revBefore,revisionAfter:revAfter});
     return {ok:true,id,projectId:p,revision:revAfter,status:version(p,id).status,changeSetId,snapshotSha256:hash,...state(p)};
   }
@@ -318,11 +316,11 @@ export function financeService(store:Store) {
     if(row) {
       if(row.operation!==op||row.request_sha256!==requestHash)invalid('Idempotency key reused with a different request',409);
       // Recheck duties from committed evidence even when the version has since changed.
-      const result=parse(row.result_json),change=db.prepare('SELECT payload_json FROM finance_changes WHERE id=? AND project_id=?').get(result.changeSetId,p);
-      if(op.startsWith('create')||op.startsWith('save')||op.startsWith('cqa_import')){const payload=parse(change!.payload_json);changedRights(live,p,payload.before?.snapshot??null,payload.after.snapshot,op.startsWith('save')&&body.changeSet!==undefined);}
+      const result=parse(row.result_json);
+      if(op.startsWith('create')||op.startsWith('save')||op.startsWith('cqa_import')){const payload=financeHistoryEntry(db,p,result.changeSetId);changedRights(live,p,payload.before?.snapshot??null,payload.after.snapshot,op.startsWith('save')&&body.changeSet!==undefined);}
       if(op==='open_shared_draft'){
         authorize(live,p,'financeVersionEdit');
-        if(body.snapshot!==undefined)changedRights(live,p,null,parse(change!.payload_json).after.snapshot);
+        if(body.snapshot!==undefined)changedRights(live,p,null,financeHistoryEntry(db,p,result.changeSetId).after.snapshot);
       }
       return result;
     }
@@ -957,9 +955,9 @@ export function financeService(store:Store) {
     const id=String(v.id);
     const notices=db.prepare(`SELECT id,operation,revision_after,actor_uid,reason FROM finance_changes
       WHERE project_id=? AND version_id=? AND revision_after>? ORDER BY rowid DESC LIMIT 30`).all(p,id,expected);
-    const prior=db.prepare(`SELECT payload_json FROM finance_changes
+    const prior=db.prepare(`SELECT id FROM finance_changes
       WHERE project_id=? AND version_id=? AND revision_after=? ORDER BY rowid DESC LIMIT 1`).get(p,id,expected);
-    const from:FinanceSnapshot|undefined=prior?parse(prior.payload_json).after.snapshot:undefined;
+    const from:FinanceSnapshot|undefined=prior?financeHistoryEntry(db,p,String(prior.id)).after.snapshot:undefined;
     const to=from&&expected!==v.revision?snapshot(p,id):null;
     const fields:FinanceApprovalReview['fields']=[];
     if(from&&to){
@@ -1033,10 +1031,13 @@ export function financeService(store:Store) {
   }
   function changes(user:any,p:string,id:string) {
     authorize(user,p);version(p,id);
-    return {changes:db.prepare('SELECT * FROM finance_changes WHERE project_id=? AND version_id=? ORDER BY occurred_at,id').all(p,id).map(r=>({
+    const entries=Array.from(financeHistory(db,p,id),({row:r,payload})=>({
       id:r.id,operation:r.operation,revisionBefore:r.revision_before,revisionAfter:r.revision_after,actorUid:r.actor_uid,reason:r.reason,occurredAt:r.occurred_at,
-      beforeSha256:r.before_sha256,afterSha256:r.after_sha256,payload:parse(r.payload_json)
-    }))};
+      beforeSha256:r.before_sha256,afterSha256:r.after_sha256,payload
+    }));
+    // Preserve the API's SQLite BINARY order, including tied timestamps.
+    const compare=(a:string,b:string)=>Buffer.compare(Buffer.from(a),Buffer.from(b));
+    return {changes:entries.sort((a,b)=>compare(a.occurredAt,b.occurredAt)||compare(a.id,b.id))};
   }
   return {projects,project,get,create,saveOfflineBomMappings,openSharedDraft,resolveSharedDraft,replaceSharedDraft,approvalReview,save,preview,previewFx,panelPreview,calculation,projectCalculations,workspace,conditionalBomWorkspace,outputSources,compare,changes,importBaseline,freeze:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'freeze'),
     activate:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'activate')};

@@ -13,7 +13,8 @@ import {openStore} from '../lib/database.ts';
 import {accountService} from '../lib/accounts.ts';
 import {policy} from '../lib/policy.ts';
 import {audit} from '../lib/audit.ts';
-import {financeDigest,financeService,readFinanceSnapshot} from '../lib/finance.ts';
+import {canonicalFinance,financeDigest,financeService,readFinanceSnapshot} from '../lib/finance.ts';
+import {financeHistory} from '../lib/finance-history.ts';
 import {financeTables} from '../lib/finance-schema.ts';
 import {verifyFinanceEvidence} from '../lib/finance-integrity.ts';
 import {applyMigrations,migrations} from '../lib/migrations.ts';
@@ -238,6 +239,13 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
   const file=join(legacy,'project-station.sqlite'),old=new DatabaseSync(file);
   try{
     old.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+    const guard=String(old.prepare("SELECT sql FROM sqlite_schema WHERE name='finance_changes_update_immutable'").get()!.sql);
+    old.exec('DROP INDEX finance_history_checkpoints; DROP TRIGGER finance_changes_update_immutable');
+    for(const v of old.prepare('SELECT project_id,id FROM finance_versions').all()){
+      const entries=Array.from(financeHistory(old,String(v.project_id),String(v.id)));
+      for(const {row,payload} of entries)old.prepare('UPDATE finance_changes SET payload_json=? WHERE id=?').run(canonicalFinance(payload),row.id);
+    }
+    old.exec(guard);
     old.exec('DROP VIEW finance_external_position_v1; DROP VIEW finance_external_header_v1; DROP VIEW finance_external_material_v1');
     old.exec('DROP TRIGGER bom_usage_anchor');
     old.exec('DROP TRIGGER finance_bom_fingerprint_guard');
@@ -294,7 +302,15 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
   const after=inventory(upgradedFile);
   try{
     assert.deepEqual(after.counts,before.counts);
-    for(const table of [...financeTables,'audit_events'].filter(table=>table!=='finance_versions')){
+    const legacyDb=new DatabaseSync(file,{readOnly:true});
+    try{
+      for(const v of legacyDb.prepare('SELECT project_id,id FROM finance_versions').all()){
+        const logicalRows=(db:DatabaseSync)=>Array.from(financeHistory(db,String(v.project_id),String(v.id)),
+          ({row,payload})=>({...row,payload_json:canonicalFinance(payload)}));
+        assert.deepEqual(logicalRows(migrated.db),logicalRows(legacyDb));
+      }
+    }finally{legacyDb.close();}
+    for(const table of [...financeTables,'audit_events'].filter(table=>table!=='finance_versions'&&table!=='finance_changes')){
       if(table.startsWith('finance_bom_')){assert.equal(inspectData(upgraded).tables[table].count,0);continue;}
       assert.deepEqual(inspectData(upgraded).tables[table],expected.tables[table]);
     }

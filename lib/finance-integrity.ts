@@ -1,16 +1,13 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual} from 'node:util';
 import {financeDigest,readFinanceSnapshot} from './finance.ts';
+import {financeHistory} from './finance-history.ts';
 
 /** Read-only backup/restore verification. Never repairs evidence or changes historical rows. */
 export function verifyFinanceEvidence(db:DatabaseSync) {
-  const changeIds=db.prepare('SELECT rowid FROM finance_changes WHERE project_id=? AND version_id=? ORDER BY rowid');
-  const readChange=db.prepare('SELECT operation,revision_before,revision_after,before_sha256,after_sha256,payload_json FROM finance_changes WHERE rowid=?');
   for(const v of db.prepare('SELECT project_id,id,revision,status FROM finance_versions').iterate()) {
     let previous:{value:any;digest:string}|undefined,revision:number|null=null;
-    for(const row of changeIds.iterate(v.project_id ?? null,v.id ?? null)) {
-      const c=readChange.get(row.rowid ?? null)!;
-      const payload=JSON.parse(String(c.payload_json));
+    for(const {row:c,payload} of financeHistory(db,String(v.project_id),String(v.id))) {
       const verifiedBefore=previous&&isDeepStrictEqual(payload.before,previous.value)?previous.digest:undefined;
       const afterDigest=financeDigest(payload.after);
       const beforeDigest=verifiedBefore??(payload.before?financeDigest(payload.before):null);
