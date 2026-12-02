@@ -3,6 +3,7 @@ import type {DatabaseSync} from "node:sqlite";
 import {randomUUID} from 'node:crypto';
 import {canonicalFinance,financeDigest} from './finance-canonical.ts';
 import {encodeFinanceChange,financeHistory,financeHistoryEntry} from './finance-history.ts';
+import {financeWorkbookImport} from './finance-workbook-import.ts';
 export {canonicalFinance,financeDigest} from './finance-canonical.ts';
 import type {Store} from './database.ts';
 import {accountByUid} from './accounts.ts';
@@ -1039,6 +1040,32 @@ export function financeService(store:Store) {
     const compare=(a:string,b:string)=>Buffer.compare(Buffer.from(a),Buffer.from(b));
     return {changes:entries.sort((a,b)=>compare(a.occurredAt,b.occurredAt)||compare(a.id,b.id))};
   }
-  return {projects,project,get,create,saveOfflineBomMappings,openSharedDraft,resolveSharedDraft,replaceSharedDraft,approvalReview,save,preview,previewFx,panelPreview,calculation,projectCalculations,workspace,conditionalBomWorkspace,outputSources,compare,changes,importBaseline,freeze:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'freeze'),
+  const workbook=financeWorkbookImport(store,{
+    authorize(user,p){authorize(user,p,'financePreview');return authorize(user,p,'financeVersionEdit');},
+    writable(p,id,expected){
+      const row=db.prepare('SELECT status,draft_access,discarded_at,revision FROM finance_versions WHERE project_id=? AND id=?').get(p,id);
+      if(!row)noAccess();
+      if(row!.discarded_at!==null||row!.status!=='draft'||row!.draft_access!=='shared'||row!.revision!==expected)
+        invalid('The shared draft changed or was approved. Open the current draft and preview the workbook again.',409);
+    },snapshot,rights:changedRights,
+    receiptRights(user,p,changeId){
+      const payload=financeHistoryEntry(db,p,changeId);
+      changedRights(user,p,payload.before.snapshot,payload.after.snapshot);
+    },
+    confirm(live,p,id,body,candidate,context){
+      return receipt(live,p,'save_workbook:'+id,body,()=>{
+        if(!candidate)return invalid('Workbook receipt evidence missing',409);
+        const v=version(p,id);revision(v,body.revision);writableDraft(v);
+        const before=snapshot(p,id);
+        changedRights(live,p,before,candidate);
+        if(financeDigest(before)===body.candidateSha256)return {ok:true,id,projectId:p,revision:v.revision,unchanged:true,changeSetId:null};
+        replaceContent(p,id,candidate);
+        db.prepare('UPDATE finance_versions SET name=?,currency=?,currency_scale=?,basis=?,as_of=?,dictionary_version=?,calculation_version=?,policy_json=?,revision=revision+1,updated_uid=?,updated_at=? WHERE project_id=? AND id=?')
+          .run(candidate.name,candidate.currency,candidate.currencyScale,candidate.basis,candidate.asOf,candidate.dictionaryVersion,candidate.calculationVersion,canonicalFinance(candidate.policy),live.uid,new Date().toISOString(),p,id);
+        return evidence(live,p,id,'save_workbook',body,{snapshot:before,status:'draft'},{snapshot:candidate,status:'draft'},v.revision,v.revision+1,context);
+      });
+    }
+  });
+  return {projects,project,get,create,workbook,saveOfflineBomMappings,openSharedDraft,resolveSharedDraft,replaceSharedDraft,approvalReview,save,preview,previewFx,panelPreview,calculation,projectCalculations,workspace,conditionalBomWorkspace,outputSources,compare,changes,importBaseline,freeze:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'freeze'),
     activate:(u:any,p:string,id:string,b:unknown,c:WriteContext)=>transition(u,p,id,b,c,'activate')};
 }

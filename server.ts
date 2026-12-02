@@ -18,6 +18,7 @@ import { timingDrafts } from './lib/timing-drafts.ts';
 import { timingVersions,policyFor } from './lib/timing-versions.ts';
 import {catalog} from './lib/catalog.ts';
 import {FinanceApprovalConflict,financeService} from './lib/finance.ts';
+import {expireWorkbookStages} from './lib/finance-workbook-stage.ts';
 import {financeTimingHeader,recordFinanceTime,timeFinance} from './lib/finance-performance.ts';
 import type {FinanceTimings} from './lib/finance-performance.ts';
 import {decodeCursor,encodeCursor,pageSize} from './lib/pagination.ts';
@@ -37,6 +38,8 @@ const lock=dataLock(directory,'server');
 process.on('exit',()=>lock.release());
 const store=openStore(directory);
 const finance=financeService(store);
+expireWorkbookStages(store.db);
+setInterval(()=>expireWorkbookStages(store.db),15*60*1000).unref();
 const uploads=join(store.directory,'uploads'); await mkdir(uploads,{recursive:true});
 const resources=resourceWriter(store);
 const plans=timingVersions(store);
@@ -192,6 +195,23 @@ const server=http.createServer(async(req,res)=>{
           if(parts.length===6&&parts[5]==='replace'&&method==='POST')return json(201,finance.replaceSharedDraft(user,p,body,context));
         }
         if(parts[4]==='versions') {
+          if(v&&parts[6]==='workbook-imports'){
+            if(parts.length===7&&method==='POST')return json(200,finance.workbook.start(user,p,v,body));
+            const importId=parts[7];
+            if(parts.length===8&&method==='GET')return json(200,finance.workbook.get(user,p,v,importId));
+            if(parts.length===8&&method==='DELETE')return json(200,finance.workbook.cancel(user,p,v,importId));
+            if(parts.length===9&&method==='POST'){
+              if(parts[8]==='batch')return json(200,finance.workbook.upload(user,p,v,importId,body));
+              if(parts[8]==='advance'){
+                const uid=user?.uid,epoch=user?.authEpoch;
+                return json(200,await finance.workbook.advance(user,p,v,importId,body,()=>{
+                  recheck();
+                  if(!user||user.uid!==uid||user.authEpoch!==epoch)fail('登录状态已变化，请重新登录后重试',401);
+                }));
+              }
+              if(parts[8]==='confirm')return json(200,finance.workbook.confirm(user,p,v,importId,body,context));
+            }
+          }
           if(parts.length===5&&method==='POST')return json(201,finance.create(user,p,body,context));
           if(v&&parts.length===6) {
             if(method==='GET')return json(200,finance.get(user,p,v));
@@ -365,6 +385,7 @@ const server=http.createServer(async(req,res)=>{
     }
     const scripts:Record<string,string>={'/app.js':'src/app.ts','/theme-bootstrap.js':'src/theme-bootstrap.js','/theme-control.js':'src/theme-control.ts','/timing.js':'src/timing.ts','/timing-layout.js':'src/timing-layout.ts','/timing-history.js':'src/timing-history.ts','/timing-io.js':'src/timing-io.ts','/task-index.ts':'lib/task-index.ts','/task-index.js':'lib/task-index.ts','/schedule.js':'lib/schedule.ts','/drafts.js':'src/drafts.ts','/access-ui.js':'src/access-ui.ts','/finance.js':'src/finance.ts','/finance-view.js':'src/finance-view.ts','/finance-impact.js':'src/finance-impact.ts','/finance-operations.js':'src/finance-operations.ts','/finance-development.js':'src/finance-development.ts','/finance-development-commitments.js':'src/finance-development-commitments.ts','/finance-capital.js':'src/finance-capital.ts','/finance-preview-state.js':'src/finance-preview-state.ts'};
     scripts['/finance-budget.js']='src/finance-budget.ts';
+    scripts['/finance-workbook-import.js']='src/finance-workbook-import.ts';
     scripts['/finance-manufacturing.js']='src/finance-manufacturing.ts';
     scripts['/finance-returns.js']='src/finance-returns.ts';
     scripts['/finance-compare.js']='src/finance-compare.ts';

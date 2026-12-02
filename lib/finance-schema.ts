@@ -1,10 +1,11 @@
 import {mappingTables} from './finance-bom-mappings.ts';
+import {workbookStageTables} from './finance-workbook-stage.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {materialTables,assemblyTables} from './finance-bom-storage.ts';
 
 export const financeTables = [
   'finance_versions','finance_products','finance_markets','finance_lines','finance_periods',
-  'finance_sources','finance_inputs','finance_events','finance_project_state','finance_changes','finance_receipts',...materialTables,...assemblyTables,...mappingTables
+  'finance_sources','finance_inputs','finance_events','finance_project_state','finance_changes','finance_receipts',...materialTables,...assemblyTables,...mappingTables,...workbookStageTables
 ];
 export const financeEditCapabilities = {
   commercial:'financeCommercialEdit', bom:'financeBomEdit', operations:'financeOperationsEdit',

@@ -15,6 +15,7 @@ import {policy} from '../lib/policy.ts';
 import {audit} from '../lib/audit.ts';
 import {canonicalFinance,financeDigest,financeService,readFinanceSnapshot} from '../lib/finance.ts';
 import {financeHistory} from '../lib/finance-history.ts';
+import {workbookStageTables} from '../lib/finance-workbook-stage.ts';
 import {financeTables} from '../lib/finance-schema.ts';
 import {verifyFinanceEvidence} from '../lib/finance-integrity.ts';
 import {applyMigrations,migrations} from '../lib/migrations.ts';
@@ -239,6 +240,7 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
   const file=join(legacy,'project-station.sqlite'),old=new DatabaseSync(file);
   try{
     old.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+    for(const table of [...workbookStageTables].reverse())old.exec('DROP TABLE '+table);
     const guard=String(old.prepare("SELECT sql FROM sqlite_schema WHERE name='finance_changes_update_immutable'").get()!.sql);
     old.exec('DROP INDEX finance_history_checkpoints; DROP TRIGGER finance_changes_update_immutable');
     for(const v of old.prepare('SELECT project_id,id FROM finance_versions').all()){
@@ -311,7 +313,7 @@ test('D4: a v11 copy preserves both legacy drafts and requires a deliberate sele
       }
     }finally{legacyDb.close();}
     for(const table of [...financeTables,'audit_events'].filter(table=>table!=='finance_versions'&&table!=='finance_changes')){
-      if(table.startsWith('finance_bom_')){assert.equal(inspectData(upgraded).tables[table].count,0);continue;}
+      if(table.startsWith('finance_bom_')||workbookStageTables.includes(table)){assert.equal(inspectData(upgraded).tables[table].count,0);continue;}
       assert.deepEqual(inspectData(upgraded).tables[table],expected.tables[table]);
     }
     assert.equal(service.project(actor,'legacy').currentVersionId,original);

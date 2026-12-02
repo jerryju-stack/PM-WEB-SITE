@@ -21,6 +21,7 @@ import {commercialEntryButton,mountCommercialEntry} from '/finance-commercial-en
 import {bomOverview,mountBom} from '/finance-bom.js';
 import type {CommercialRefresh} from '/finance-commercial-entry.js';
 import {mountCommercialGrid} from '/finance-commercial-grid.js';
+import {workbookDialog} from '/finance-workbook-import.js';
 import type {CommercialView,PurchasingView} from '/finance-business-view.js';
 import type {FactoryView} from '/finance-business-view.js';
 import {budgetEditor,budgetPage,budgetSummary,budgetVersions,budgetViews,isBudgetDetail} from '/finance-budget.js';
@@ -1115,6 +1116,7 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
     const editDraft=!isComparison&&!traceView&&(draftState.canCreate||draftState.canEditModules)?
       '<div><div class="fin-actions"><button class="primary" id="fin-edit" type="button" aria-describedby="fin-edit-status">'+
       (editing?'Exit editing':'Edit project finance')+'</button>'+
+      (!section&&active&&shared&&draftState.canCreate?'<button class="small-btn" type="button" id="fin-import-workbook">Import Excel</button>':'')+
       (draftState.canReplace?'<button class="small-btn" type="button" id="fin-replace-draft">Delete draft and reselect baseline</button>':'')+
       '</div><p class="fin-muted" id="fin-edit-status" role="status">'+html(editHint)+'</p></div>':'';
     const heading='<div class="fin-heading fin-project-heading"><div><p class="fin-project-name">'+html(workspace.title)+
@@ -1270,6 +1272,13 @@ export function mountFinanceWorkspace({root,api,user,login}:{root:HTMLElement;ap
       if(isPurchasing)next.set('bomView',bomView);
       if(isFactory)next.set('factoryView','inputs');
       navigate(base+'/'+section+(next.size?'?'+next:''),'fin-business-search-text');
+    };
+    const importButton=root.querySelector<HTMLButtonElement>('#fin-import-workbook');
+    if(importButton&&active)importButton.onclick=()=>{
+      const dialog=sourceDialog(importButton,'Import CASE-001 workbook','<div data-workbook></div>');
+      dialog.setAttribute('aria-label','Import CASE-001 workbook');
+      workbookDialog(dialog,api,'projects/'+encodeURIComponent(projectId)+'/finance/versions/'+encodeURIComponent(active.details.id)+'/workbook-imports',
+        active.details.revision,actor??'',()=>void load(false));
     };
     const approve=root.querySelector<HTMLButtonElement>('#fin-approve-case');
     if(approve&&active)approve.onclick=()=>{

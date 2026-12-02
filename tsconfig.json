@@ -19,6 +19,7 @@
     "paths": {
       "/theme-control.js": ["./src/theme-control.ts"],
       "/finance.js": ["./src/finance.ts"],
+      "/finance-workbook-import.js": ["./src/finance-workbook-import.ts"],
       "/finance-view.js": ["./src/finance-view.ts"],
       "/finance-impact.js": ["./src/finance-impact.ts"],
       "/finance-business-view.js": ["./src/finance-business-view.ts"],
